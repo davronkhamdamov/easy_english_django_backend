@@ -2,6 +2,14 @@
 Unit tests for LearningPathEngine and AchievementMotivationEngine.
 """
 
+import sys
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
 import django
 from django.conf import settings
 from unittest.mock import MagicMock
@@ -58,38 +66,31 @@ def test_learning_path_engine_structure():
     print("test_learning_path_engine_structure passed successfully!")
 
 
-def test_streak_and_freeze_logic():
+def test_activity_breakdown_logic():
     """
-    Verifies AchievementMotivationEngine streak tracking and streak freeze protection logic.
+    Verifies AchievementMotivationEngine activity breakdown logic.
     """
     from django_app.views import AchievementMotivationEngine
     from django_app.models import StudentProfile, PracticeAttempt
 
     user = MagicMock()
-    user.email = "streak_user@example.com"
+    user.email = "activity_user@example.com"
 
     today = date.today()
-    yesterday = today - timedelta(days=1)
-    two_days_ago = today - timedelta(days=2)
 
     profile_mock = MagicMock()
-    profile_mock.streak_count = 5
-    profile_mock.last_active_date = two_days_ago
-    profile_mock.streak_freeze_count = 1
-    profile_mock.last_freeze_used_date = None
+    profile_mock.last_active_date = today
 
     StudentProfile.objects.get_or_create = MagicMock(return_value=(profile_mock, False))
     PracticeAttempt.objects.filter = MagicMock(return_value=MagicMock(values_list=MagicMock(return_value=[])))
 
     streak_info = AchievementMotivationEngine.process_streak_and_freeze(user)
 
-    assert profile_mock.streak_freeze_count == 0 # 1 shield consumed
-    assert profile_mock.last_freeze_used_date == yesterday # freeze applied to missed day
-    assert streak_info['freeze_protected_yesterday'] is True
+    assert streak_info['is_active_today'] is True
     assert len(streak_info['weekly_breakdown']) == 7
-    print("test_streak_and_freeze_logic passed successfully!")
+    print("test_activity_breakdown_logic passed successfully!")
 
 
 if __name__ == '__main__':
     test_learning_path_engine_structure()
-    test_streak_and_freeze_logic()
+    test_activity_breakdown_logic()

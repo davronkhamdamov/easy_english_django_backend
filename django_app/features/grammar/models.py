@@ -1,0 +1,63 @@
+from django.db import models
+from django_app.features.identity.models import User
+
+
+class GrammarMistakeHistory(models.Model):
+    """
+    Aggregates long-term grammar mistakes detected across Writing, Speaking, Sentence Builder, and Exercises.
+    """
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='grammar_mistakes')
+    category = models.CharField(max_length=100)  # e.g., "Subject-Verb Agreement", "Articles", "Conditionals"
+    source_module = models.CharField(max_length=50, default='writing')  # writing, speaking, sentence_builder, grammar
+    original_text = models.TextField()
+    corrected_text = models.TextField()
+    explanation = models.TextField()
+    occurrence_count = models.IntegerField(default=1)
+    first_seen_at = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(auto_now=True)
+    is_resolved = models.BooleanField(default=False)
+
+    class Meta:
+        app_label = 'django_app'
+
+    def __str__(self):
+        return f"{self.user.email} - {self.category} ({self.occurrence_count}x)"
+
+
+class GrammarTopicModel(models.Model):
+    """
+    Grammar topic in adaptive roadmap graph.
+    """
+    id = models.CharField(max_length=100, primary_key=True)
+    title = models.CharField(max_length=200)
+    description = models.TextField()
+    cefr_level = models.CharField(max_length=10, default='B1')
+    order_index = models.IntegerField(default=1)
+    prerequisite_ids = models.JSONField(default=list)
+    icon_name = models.CharField(max_length=50, default='book')
+    rules_data = models.JSONField(default=list)
+    exercises_data = models.JSONField(default=list)
+
+    class Meta:
+        app_label = 'django_app'
+
+    def __str__(self):
+        return f"{self.title} ({self.cefr_level})"
+
+
+class UserGrammarTopicProgress(models.Model):
+    """
+    User mastery progress per grammar topic.
+    """
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='grammar_progress')
+    topic = models.ForeignKey(GrammarTopicModel, on_delete=models.CASCADE)
+    status = models.CharField(max_length=20, default='locked')
+    mastery_percentage = models.FloatField(default=0.0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        app_label = 'django_app'
+        unique_together = ('user', 'topic')
+
+    def __str__(self):
+        return f"{self.user.username} - {self.topic.title} ({self.status})"
