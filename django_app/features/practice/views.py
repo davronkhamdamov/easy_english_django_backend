@@ -2,8 +2,11 @@ import datetime
 from django.db.models import Avg, Sum
 from django.utils import timezone
 from rest_framework import viewsets, permissions, status
+from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.decorators import action
+
+from .content_store import PracticeContentStore
 
 from .models import PracticeAttempt
 from .services import PracticeAttemptService
@@ -24,7 +27,10 @@ class PracticeAttemptViewSet(viewsets.ModelViewSet):
     serializer_class = PracticeAttemptSerializer
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
+            return PracticeAttempt.objects.none()
         return PracticeAttempt.objects.filter(user=self.request.user).order_by('-created_at')
+
 
     @action(detail=False, methods=['post'], url_path='log')
     def log_attempt(self, request):
@@ -398,3 +404,50 @@ class UnifiedProgressViewSet(viewsets.ViewSet):
         }
 
         return Response(payload, status=status.HTTP_200_OK)
+
+
+class PracticeContentView(APIView):
+    """
+    Collection endpoint for practice content items:
+    GET /api/v1/practice/content -> list items with filters (module, difficulty, search)
+    POST /api/v1/practice/content -> create a new practice content prompt
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        module = request.query_params.get('module')
+        difficulty = request.query_params.get('difficulty')
+        search = request.query_params.get('search')
+
+        items = PracticeContentStore.list_items(module=module, difficulty=difficulty, search=search)
+        return Response({
+            "items": items,
+            "count": len(items)
+        }, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        data = request.data
+        item = PracticeContentStore.create_item(data)
+        return Response(item, status=status.HTTP_201_CREATED)
+
+
+class PracticeContentDetailView(APIView):
+    """
+    Item endpoint for practice content items:
+    GET /api/v1/practice/content/<id> -> retrieve details
+    DELETE /api/v1/practice/content/<id> -> delete prompt
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, item_id):
+        item = PracticeContentStore.get_item(item_id)
+        if not item:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(item, status=status.HTTP_200_OK)
+
+    def delete(self, request, item_id):
+        success = PracticeContentStore.delete_item(item_id)
+        if not success:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response({"status": "deleted", "id": item_id}, status=status.HTTP_200_OK)
+

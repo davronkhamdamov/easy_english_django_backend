@@ -6,9 +6,25 @@ from django_app.features.sentence_builder.serializers import SentenceBuilderProm
 
 
 class WordBankItemSerializer(serializers.ModelSerializer):
+    definition = serializers.SerializerMethodField()
+    example = serializers.SerializerMethodField()
+
     class Meta:
         model = WordBankItem
         fields = '__all__'
+
+    def get_definition(self, obj):
+        if obj.meanings and isinstance(obj.meanings, list) and len(obj.meanings) > 0:
+            first = obj.meanings[0]
+            if isinstance(first, dict):
+                return first.get('definition', '')
+            return str(first)
+        return ''
+
+    def get_example(self, obj):
+        if obj.examples and isinstance(obj.examples, list) and len(obj.examples) > 0:
+            return str(obj.examples[0])
+        return ''
 
 
 class VocabularyMasterySerializer(serializers.ModelSerializer):

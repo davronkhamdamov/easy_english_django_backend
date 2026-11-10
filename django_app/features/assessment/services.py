@@ -4,17 +4,16 @@ from django_app.shared.utils import (
     listening_raw_to_band,
     calculate_overall_band
 )
+from django_app.shared.ai import AIEngineClient
 
 
 class AssessmentService:
     """
-    Centralized scoring dispatcher for all assessment types.
+    Centralized scoring dispatcher for all assessment types, leveraging
+    the AIEngineClient boundary for writing & speaking evaluation.
     """
     @classmethod
     def evaluate(cls, user, module_type, content_id, user_answers, metadata=None):
-        """
-        Routes to the correct scoring logic based on module_type.
-        """
         metadata = metadata or {}
         score = 0.0
         max_score = 100.0
@@ -24,32 +23,63 @@ class AssessmentService:
         sub_scores = {}
         weakness_tags = []
 
-        if module_type == 'grammar':
-            pass
-        elif module_type == 'reading':
-            pass
-        elif module_type in ('listening', 'podcast'):
-            pass
-        elif module_type == 'flashcard':
-            pass
-        elif module_type == 'mock_exam':
-            pass
-        elif module_type == 'writing':
-            try:
-                from ai_service import AIService
-                # AIService evaluation if available
-            except ImportError:
-                pass
+        ai_client = AIEngineClient()
+
+        if module_type == 'writing':
+            text = str(user_answers.get('text', ''))
+            task_type = metadata.get('task_type', 'task_2')
+            eval_res = ai_client.evaluate_writing(
+                user_id=getattr(user, 'id', 'anonymous'),
+                text=text,
+                task_type=task_type,
+                target_band=metadata.get('target_band', 7.0)
+            )
+            band_score = eval_res.overall_band
+            sub_scores = eval_res.sub_scores
+            feedback = eval_res.feedback
+            weakness_tags = eval_res.weaknesses
+            score = band_score * 10.0
+            accuracy_rate = (band_score / 9.0) * 100.0
+
         elif module_type == 'speaking':
-            try:
-                from ai_service import AIService
-            except ImportError:
-                pass
-        elif module_type == 'sentence_builder':
-            pass
-        elif module_type == 'diagnostic':
-            pass
-        
+            audio_url = metadata.get('audio_url', '')
+            transcript = user_answers.get('transcript', '')
+            prompt_type = metadata.get('prompt_type', 'part_2')
+            eval_res = ai_client.evaluate_speaking(
+                user_id=getattr(user, 'id', 'anonymous'),
+                audio_url=audio_url,
+                transcript=transcript,
+                prompt_type=prompt_type,
+                target_band=metadata.get('target_band', 7.0)
+            )
+            band_score = eval_res.overall_band
+            sub_scores = eval_res.sub_scores
+            feedback = eval_res.feedback
+            weakness_tags = eval_res.weaknesses
+            score = band_score * 10.0
+            accuracy_rate = (band_score / 9.0) * 100.0
+
+        elif module_type == 'grammar':
+            total = len(user_answers)
+            correct = sum(1 for k, v in user_answers.items() if v.get('is_correct')) if isinstance(user_answers, dict) else 0
+            accuracy_rate = (correct / total * 100.0) if total > 0 else 75.0
+            band_score = round((4.0 + (accuracy_rate / 100.0 * 5.0)) * 2) / 2.0
+            score = accuracy_rate
+
+        elif module_type == 'reading':
+            total = len(user_answers)
+            correct = sum(1 for k, v in user_answers.items() if v.get('is_correct')) if isinstance(user_answers, dict) else 0
+            band_score = academic_reading_raw_to_band(correct)
+            score = (correct / 40.0) * 100.0 if total > 0 else 70.0
+            accuracy_rate = score
+
+        elif module_type in ('listening', 'podcast'):
+            total = len(user_answers)
+            correct = sum(1 for k, v in user_answers.items() if v.get('is_correct')) if isinstance(user_answers, dict) else 0
+            band_score = listening_raw_to_band(correct)
+            score = (correct / 40.0) * 100.0 if total > 0 else 70.0
+            accuracy_rate = score
+
         result = {
             'module_type': module_type,
             'content_id': content_id,
@@ -62,21 +92,18 @@ class AssessmentService:
             'weakness_tags': weakness_tags,
             'metadata': metadata
         }
-        
+
         # Log practice attempt safely via PracticeAttemptService
         try:
             from django_app.features.practice.services import PracticeAttemptService
             PracticeAttemptService.log_attempt(user=user, module_type=module_type, data=result)
         except Exception:
             pass
-                
+
         return result
 
     @classmethod
     def get_rubric(cls, module_type, content_id=None):
-        """
-        Returns a dict describing the scoring criteria for a given module type.
-        """
         return {
             "module_type": module_type,
             "content_id": content_id,

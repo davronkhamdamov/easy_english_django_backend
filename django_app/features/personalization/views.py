@@ -10,6 +10,7 @@ from django_app.features.grammar.models import GrammarMistakeHistory
 from django_app.features.vocabulary.models import VocabularyMastery
 from django_app.features.assessment.models import TestResult
 from django_app.features.practice.models import PracticeAttempt
+from django_app.shared.ai import AIEngineClient
 
 
 class UserLearningMemoryViewSet(viewsets.ModelViewSet):
@@ -17,7 +18,10 @@ class UserLearningMemoryViewSet(viewsets.ModelViewSet):
     serializer_class = UserLearningMemorySerializer
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
+            return UserLearningMemory.objects.none()
         return UserLearningMemory.objects.filter(user=self.request.user)
+
 
     @action(detail=False, methods=['get'])
     def current(self, request):
@@ -42,15 +46,15 @@ class UserLearningMemoryViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'])
     def synthesize(self, request):
         """
-        Synthesizes user long-term memory via AI Agent and updates UserLearningMemory record.
+        Synthesizes user long-term memory via AI Engine Client boundary and updates UserLearningMemory record.
         """
         user = request.user
         profile, _ = StudentProfile.objects.get_or_create(user=user)
 
-        mistakes = list(GrammarMistakeHistory.objects.filter(user=user).values())
-        vocab = list(VocabularyMastery.objects.filter(user=user).values())
-        test_results = list(TestResult.objects.filter(user=user).values())
-        practice_attempts = list(PracticeAttempt.objects.filter(user=user).values())
+        mistakes = list(GrammarMistakeHistory.objects.filter(user=user).values('category', 'occurrence_count', 'original_text', 'corrected_text', 'is_resolved'))
+        vocab = list(VocabularyMastery.objects.filter(user=user).values('word_item__word', 'mastery_level', 'times_reviewed', 'times_correct'))
+        test_results = list(TestResult.objects.filter(user=user).values('skill', 'overall_band', 'sub_scores'))
+        practice_attempts = list(PracticeAttempt.objects.filter(user=user).values('module_type', 'score', 'accuracy_rate'))
 
         user_profile_dict = {
             'target_overall_band': profile.target_overall_band,
@@ -58,34 +62,16 @@ class UserLearningMemoryViewSet(viewsets.ModelViewSet):
             'daily_goal_minutes': profile.daily_goal_minutes
         }
 
-        # Call AI Engine Memory Synthesis
-        try:
-            import sys
-            if '/root/easy/services/ai_engine' not in sys.path:
-                sys.path.append('/root/easy/services/ai_engine')
-            from ai_service import AIService
-            ai_service = AIService()
-            synthesis = ai_service.synthesize_educational_memory(
-                user_profile=user_profile_dict,
-                mistake_history=mistakes,
-                vocab_mastery=vocab,
-                test_results=test_results,
-                practice_attempts=practice_attempts
-            )
-            synthesis_data = synthesis.model_dump()
-        except Exception:
-            synthesis_data = {
-                'predicted_overall_band': 6.5,
-                'skill_mastery_vector': {'reading': 6.5, 'writing': 6.0, 'speaking': 6.5, 'listening': 7.0, 'grammar': 6.0, 'vocabulary': 6.5},
-                'retention_rate': 0.85,
-                'weak_grammar_topics': ['Conditionals', 'Articles'],
-                'vocabulary_gaps': ['Academic Collocations'],
-                'critical_weaknesses': [],
-                'scheduled_reviews': [],
-                'remediation_plan': {'daily_focus': 'Task 2 Essay Cohesion & Complex Grammar', 'recommended_tasks': ['Complete 1 Sentence Builder exercise on Conditionals']},
-                'long_term_memory': {'synthesis_engine': 'Google Antigravity Agent v2.0'},
-                'ai_coach_notes': 'Antigravity AI Memory Synthesis updated.'
-            }
+        # Delegate memory synthesis to AIEngineClient
+        ai_client = AIEngineClient()
+        synthesis_res = ai_client.synthesize_learning_memory(
+            user_profile=user_profile_dict,
+            mistake_history=mistakes,
+            vocab_mastery=vocab,
+            test_results=test_results,
+            practice_attempts=practice_attempts
+        )
+        synthesis_data = synthesis_res.to_dict()
 
         memory, _ = UserLearningMemory.objects.get_or_create(user=user)
         memory.predicted_overall_band = synthesis_data.get('predicted_overall_band', 6.5)

@@ -49,6 +49,13 @@ class PracticeAttempt(models.Model):
 
     class Meta:
         app_label = 'django_app'
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(fields=['user', '-created_at']),
+            models.Index(fields=['user', 'module_type']),
+            models.Index(fields=['user', 'skill']),
+        ]
+
 
     def save(self, *args, **kwargs):
         if self.practice_type and not self.module_type:

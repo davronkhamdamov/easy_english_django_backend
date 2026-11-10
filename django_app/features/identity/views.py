@@ -13,7 +13,10 @@ class StudentProfileViewSet(viewsets.ModelViewSet):
     serializer_class = StudentProfileSerializer
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
+            return StudentProfile.objects.none()
         return StudentProfile.objects.filter(user=self.request.user)
+
 
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)

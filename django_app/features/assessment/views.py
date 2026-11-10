@@ -27,6 +27,8 @@ class TestResultViewSet(viewsets.ModelViewSet):
     serializer_class = TestResultSerializer
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
+            return TestResult.objects.none()
         return TestResult.objects.filter(user=self.request.user).order_by('-created_at')
 
     def perform_create(self, serializer):
@@ -41,6 +43,8 @@ class PlacementDiagnosticViewSet(viewsets.ModelViewSet):
     serializer_class = PlacementDiagnosticResultSerializer
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
+            return PlacementDiagnosticResult.objects.none()
         return PlacementDiagnosticResult.objects.filter(user=self.request.user).order_by('-created_at')
 
     @action(detail=False, methods=['post'])
@@ -265,6 +269,12 @@ class MockExamViewSet(viewsets.ModelViewSet):
             detailed_feedback={'summary': f'Achieved Band {overall_band}. Keep practicing True/False/Not Given questions.'}
         )
 
+        try:
+            from django_app.features.daily_quest.services import DailyQuestService
+            DailyQuestService.complete_daily_quest(request.user)
+        except Exception:
+            pass
+
         return Response(MockExamResultSerializer(result).data, status=status.HTTP_201_CREATED)
 
 
@@ -276,6 +286,8 @@ class MockExamResultViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = MockExamResultSerializer
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
+            return MockExamResultModel.objects.none()
         return MockExamResultModel.objects.filter(user=self.request.user).order_by('-created_at')
 
 

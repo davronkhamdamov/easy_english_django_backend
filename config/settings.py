@@ -66,7 +66,7 @@ else:
             'NAME': os.environ.get('DB_NAME', 'easy_db'),
             'USER': os.environ.get('DB_USER', 'postgres'),
             'PASSWORD': os.environ.get('DB_PASSWORD', 'postgres'),
-            'HOST': os.environ.get('DB_HOST', 'postgres'),
+            'HOST': os.environ.get('DB_HOST', 'localhost'),
             'PORT': os.environ.get('DB_PORT', '5432'),
         }
     }
@@ -93,9 +93,84 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 CORS_ALLOW_ALL_ORIGINS = os.environ.get('CORS_ALLOW_ALL', 'True').lower() in ('true', '1', 'yes')
 
 REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [
+        'django_app.shared.authentication.gateway.GatewayHeaderAuthentication',
+        'rest_framework.authentication.SessionAuthentication',
+    ],
     'DEFAULT_PERMISSION_CLASSES': [
-        'rest_framework.permissions.AllowAny',
+        'rest_framework.permissions.IsAuthenticated',
     ],
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
 }
+
+SWAGGER_SETTINGS = {
+    'SECURITY_DEFINITIONS': {
+        'Bearer': {
+            'type': 'apiKey',
+            'name': 'Authorization',
+            'in': 'header',
+            'description': 'Bearer token authorization (Format: Bearer <token>)'
+        },
+        'GatewayUser': {
+            'type': 'apiKey',
+            'name': 'X-User-ID',
+            'in': 'header',
+            'description': 'Gateway User UUID Header'
+        }
+    },
+    'USE_SESSION_AUTH': True,
+    'JSON_EDITOR': True,
+    'DISPLAY_OPERATION_ID': False,
+    'DOC_EXPANSION': 'none',
+}
+
+
+# Celery & Redis Configuration
+CELERY_BROKER_URL = os.environ.get('CELERY_BROKER_URL', os.environ.get('REDIS_URL', 'redis://redis:6379/0'))
+CELERY_RESULT_BACKEND = os.environ.get('CELERY_RESULT_BACKEND', os.environ.get('REDIS_URL', 'redis://redis:6379/0'))
+CELERY_TIMEZONE = TIME_ZONE
+CELERY_ENABLE_UTC = True
+CELERY_TASK_TRACK_STARTED = True
+CELERY_TASK_TIME_LIMIT = 120
+CELERY_TASK_SOFT_TIME_LIMIT = 100
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_RESULT_SERIALIZER = 'json'
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TASK_ACKS_LATE = True
+CELERY_TASK_REJECT_ON_WORKER_LOST = True
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_RESULT_EXPIRES = 3600
+
+# Celery Queue Isolation (Prevents collision with Go notification worker)
+CELERY_TASK_DEFAULT_QUEUE = 'easy_english_default'
+CELERY_TASK_QUEUES = {
+    'easy_english_default': {'exchange': 'easy_english_default', 'routing_key': 'easy_english_default'},
+    'easy_english_ai': {'exchange': 'easy_english_ai', 'routing_key': 'easy_english_ai'},
+    'easy_english_analytics': {'exchange': 'easy_english_analytics', 'routing_key': 'easy_english_analytics'},
+    'easy_english_srs': {'exchange': 'easy_english_srs', 'routing_key': 'easy_english_srs'},
+}
+CELERY_TASK_ROUTES = {
+    'django_app.tasks.ai_tasks.*': {'queue': 'easy_english_ai'},
+    'django_app.tasks.analytics_tasks.*': {'queue': 'easy_english_analytics'},
+    'django_app.tasks.srs_tasks.*': {'queue': 'easy_english_srs'},
+}
+
+# Celery Beat Schedule
+CELERY_BEAT_SCHEDULE = {
+    'nightly-analytics-aggregation': {
+        'task': 'django_app.tasks.analytics_tasks.aggregate_all_daily_summaries',
+        'schedule': 3600.0 * 24.0,  # Every 24 hours
+    },
+    'hourly-srs-maintenance': {
+        'task': 'django_app.tasks.srs_tasks.maintain_srs_due_queues',
+        'schedule': 3600.0,  # Every 1 hour
+    },
+}
+
+if 'test' in sys.argv or os.environ.get('CELERY_TASK_ALWAYS_EAGER', 'False').lower() in ('true', '1'):
+    CELERY_TASK_ALWAYS_EAGER = True
+    CELERY_TASK_EAGER_PROPAGATES = True
+
+

@@ -19,6 +19,11 @@ class GrammarMistakeHistory(models.Model):
 
     class Meta:
         app_label = 'django_app'
+        indexes = [
+            models.Index(fields=['user', 'is_resolved']),
+            models.Index(fields=['user', 'category']),
+        ]
+
 
     def __str__(self):
         return f"{self.user.email} - {self.category} ({self.occurrence_count}x)"
@@ -26,20 +31,30 @@ class GrammarMistakeHistory(models.Model):
 
 class GrammarTopicModel(models.Model):
     """
-    Grammar topic in adaptive roadmap graph.
+    Grammar topic in adaptive roadmap graph with rich DSRichMarkdown lesson support.
     """
     id = models.CharField(max_length=100, primary_key=True)
     title = models.CharField(max_length=200)
-    description = models.TextField()
+    description = models.TextField(blank=True, default='')
+    category = models.CharField(max_length=100, default='General Grammar', blank=True)
     cefr_level = models.CharField(max_length=10, default='B1')
     order_index = models.IntegerField(default=1)
     prerequisite_ids = models.JSONField(default=list)
     icon_name = models.CharField(max_length=50, default='book')
+    markdown_content = models.TextField(blank=True, default='')
     rules_data = models.JSONField(default=list)
     exercises_data = models.JSONField(default=list)
 
     class Meta:
         app_label = 'django_app'
+
+    @property
+    def rules(self):
+        return self.rules_data or []
+
+    @property
+    def exercises(self):
+        return self.exercises_data or []
 
     def __str__(self):
         return f"{self.title} ({self.cefr_level})"

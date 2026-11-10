@@ -22,6 +22,7 @@ from django_app.features.grammar.views import (
     GrammarTopicViewSet,
     GrammarExerciseViewSet,
     GrammarMistakeViewSet,
+    GrammarEvaluationViewSet,
 )
 from django_app.features.assessment.views import (
     TestResultViewSet,
@@ -39,6 +40,8 @@ from django_app.features.curriculum.views import (
 from django_app.features.practice.views import (
     PracticeAttemptViewSet,
     UnifiedProgressViewSet,
+    PracticeContentView,
+    PracticeContentDetailView,
 )
 from django_app.features.reading.views import (
     ReadingLessonViewSet,
@@ -103,8 +106,16 @@ from django_app.features.content.views import (
 from django_app.features.content.services import (
     ContentRegistryService,
 )
+from django_app.features.daily_quest.views import (
+    DailyQuestViewSet,
+)
+from django_app.features.daily_quest.services import (
+    DailyQuestService,
+)
 
 __all__ = [
+    'DailyQuestViewSet',
+    'DailyQuestService',
     'academic_reading_raw_to_band',
     'general_reading_raw_to_band',
     'listening_raw_to_band',
@@ -116,6 +127,7 @@ __all__ = [
     'GrammarTopicViewSet',
     'GrammarExerciseViewSet',
     'GrammarMistakeViewSet',
+    'GrammarEvaluationViewSet',
     'TestResultViewSet',
     'PlacementDiagnosticViewSet',
     'MockExamViewSet',

@@ -9,7 +9,7 @@
       "difficulty": "Intermediate",
       "sentence_with_error": "The rapid growth of suburban housing developments have placed immense pressure on local public transportation systems.",
       "correct_sentence": "The rapid growth of suburban housing developments has placed immense pressure on local public transportation systems.",
-      "explanation": "The head noun of the subject noun phrase is 'growth' (singular), not 'developments' (plural). Therefore, the singular verb 'has placed' must be used.",
+      "explanation": "> [!IMPORTANT] Core Subject Agreement\n> The head noun of the subject noun phrase is ==growth== (singular), not the intervening plural noun `developments`.\n\n- [badge:danger:Incorrect Form] `developments have placed`\n- [badge:success:Correct Form] `growth... has placed`",
       "options": [
         "growth of suburban housing developments have placed",
         "growth of suburban housing developments has placed",
@@ -23,7 +23,7 @@
       "difficulty": "Advanced",
       "sentence_with_error": "Neither the increase in international tariffs nor the fluctuations in currency exchange rates affects small businesses equally.",
       "correct_sentence": "Neither the increase in international tariffs nor the fluctuations in currency exchange rates affect small businesses equally.",
-      "explanation": "When using 'neither... nor', the verb agrees with the closer subject noun phrase. Since 'fluctuations' is plural, the plural verb form 'affect' is required.",
+      "explanation": "> [!TIP] Proximity Concord Rule\n> When using `neither... nor`, the verb agrees with the **closer subject noun phrase**. Since `fluctuations` is plural, the plural verb form ==affect== is required.",
       "options": [
         "nor the fluctuations in currency exchange rates affects",
         "nor the fluctuations in currency exchange rates affect",
@@ -37,7 +37,7 @@
       "difficulty": "Beginner",
       "sentence_with_error": "Government should allocate more funding towards renewable energy sources to protect environment.",
       "correct_sentence": "The government should allocate more funding towards renewable energy sources to protect the environment.",
-      "explanation": "Definite articles 'the' are required before singular countable nouns referring to specific administrative bodies ('the government') and unique global entities ('the environment').",
+      "explanation": "> [!IMPORTANT] Unique Entities & Public Institutions\n> Definite article **the** is required before specific administrative bodies (`the government`) and unique global entities (`the environment`).\n\n| Noun Entity | Required Article | Example |\n| :--- | :--- | :--- |\n| Administrative Body | `The` | `The government` |\n| Unique Environment | `The` | `The environment` |",
       "options": [
         "Government should allocate... to protect environment.",
         "The government should allocate... to protect the environment.",
@@ -51,7 +51,7 @@
       "difficulty": "Intermediate",
       "sentence_with_error": "Excessive urbanization poses serious threat to biodiversity in developing nations.",
       "correct_sentence": "Excessive urbanization poses a serious threat to biodiversity in developing nations.",
-      "explanation": "'Threat' in this context is a singular countable noun and requires the indefinite article 'a' before the modifying adjective 'serious'.",
+      "explanation": "> [!NOTE] Singular Countable Determiner\n> `Threat` in this academic context is a singular countable noun and requires the indefinite article **a** before the modifier ==serious==: `poses a serious threat to`.",
       "options": [
         "poses serious threat to",
         "poses a serious threat to",
@@ -65,7 +65,7 @@
       "difficulty": "Intermediate",
       "sentence_with_error": "If governments implemented stricter recycling regulations, landfill waste decreased significantly.",
       "correct_sentence": "If governments implemented stricter recycling regulations, landfill waste would decrease significantly.",
-      "explanation": "In Second Conditional sentences (hypothetical present/future), the structure is 'If + Past Simple, Subject + would + Base Verb'.",
+      "explanation": "> [!IMPORTANT] Second Conditional Structure\n> In Second Conditional sentences (hypothetical present/future), the formula is:\n> `If + Past Simple, Subject + would + Base Verb`\n\n- [badge:danger:Trap] *decreased* (Past Simple in result clause)\n- [badge:success:Valid] ==would decrease== (Modal auxiliary)",
       "options": [
         "landfill waste decreased significantly.",
         "landfill waste would decrease significantly.",
@@ -79,7 +79,7 @@
       "difficulty": "Advanced",
       "sentence_with_error": "If public transit authorities had modernized high-speed rail lines earlier, commute times would be reduced decades ago.",
       "correct_sentence": "If public transit authorities had modernized high-speed rail lines earlier, commute times would have been reduced decades ago.",
-      "explanation": "In Third Conditional sentences (unreal past action and result), the main clause requires 'would have been + Past Participle'.",
+      "explanation": "> [!TIP] Third Conditional Result Clause\n> For unreal past actions with past results (`decades ago`), the main clause requires ==would have been + Past Participle==.",
       "options": [
         "commute times would be reduced decades ago.",
         "commute times would have been reduced decades ago.",
@@ -93,7 +93,7 @@
       "difficulty": "Intermediate",
       "sentence_with_error": "A dramatic rise in plastic waste reported by marine biologists during the last global summit.",
       "correct_sentence": "A dramatic rise in plastic waste was reported by marine biologists during the last global summit.",
-      "explanation": "Passive voice requires a auxiliary verb 'be' matching the tense and singular subject: 'was reported'. Without 'was', the sentence lacks a finite verb.",
+      "explanation": "> [!IMPORTANT] Auxiliary 'Be' in Passive Voice\n> Passive voice requires an auxiliary verb `be` matching the past tense and singular subject: ==was reported==. Without `was`, the sentence lacks a finite predicate.",
       "options": [
         "plastic waste reported by marine biologists",
         "plastic waste was reported by marine biologists",
@@ -107,7 +107,7 @@
       "difficulty": "Advanced",
       "sentence_with_error": "Substantial financial resources must dedicate to upgrading national healthcare facilities.",
       "correct_sentence": "Substantial financial resources must be dedicated to upgrading national healthcare facilities.",
-      "explanation": "Modal passive structure requires 'modal verb + be + Past Participle': 'must be dedicated'.",
+      "explanation": "> [!IMPORTANT] Modal Passive Formula\n> Modal passive structure requires `modal verb + be + Past Participle`: ==must be dedicated==.",
       "options": [
         "must dedicate to upgrading",
         "must be dedicated to upgrading",
@@ -121,7 +121,7 @@
       "difficulty": "Intermediate",
       "sentence_with_error": "Although automation increases industrial productivity, but it frequently leads to job displacement in traditional manufacturing.",
       "correct_sentence": "Although automation increases industrial productivity, it frequently leads to job displacement in traditional manufacturing.",
-      "explanation": "Do not use both a subordinating conjunction ('Although') and a coordinating conjunction ('but') to connect the same two clauses.",
+      "explanation": "> [!WARNING] Double Connector Trap\n> Do not use both a subordinating conjunction (`Although`) and a coordinating conjunction (`but`) to link the same clauses.\n\n- ❌ *Although automation increases productivity, **but** it frequently leads...*\n- ✅ *Although automation increases productivity, ==it frequently leads==...*",
       "options": [
         "Although automation increases industrial productivity, but it frequently leads",
         "Although automation increases industrial productivity, it frequently leads",
@@ -135,7 +135,7 @@
       "difficulty": "Advanced",
       "sentence_with_error": "Students who engage in extracurricular research projects, they develop stronger analytical problem-solving skills.",
       "correct_sentence": "Students who engage in extracurricular research projects develop stronger analytical problem-solving skills.",
-      "explanation": "Avoid redundant subject pronouns ('they') immediately following a complex noun phrase modified by a relative clause ('Students who engage...').",
+      "explanation": "> [!WARNING] Redundant Pronoun Slip\n> Avoid redundant subject pronouns (`they`) immediately following a complex noun phrase modified by a relative clause (`Students who engage in research projects`).",
       "options": [
         "research projects, they develop stronger",
         "research projects develop stronger",

@@ -8,17 +8,23 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     StudentProfileViewSet, PlacementDiagnosticViewSet, WordBankViewSet,
     VocabularyMasteryViewSet, VocabularyKnowledgeGraphViewSet, GrammarTopicViewSet,
-    GrammarExerciseViewSet, GrammarMistakeViewSet, TestResultViewSet,
+    GrammarExerciseViewSet, GrammarMistakeViewSet, GrammarEvaluationViewSet, TestResultViewSet,
     SubscriptionViewSet, MockExamViewSet, MockExamResultViewSet,
     ReadingLessonViewSet, PodcastLessonViewSet, SentenceBuilderViewSet,
     UserLearningMemoryViewSet, DashboardAnalyticsViewSet, AchievementViewSet,
     LearningPathViewSet, AchievementMotivationViewSet, RecommendationEngineViewSet,
     PracticeAttemptViewSet, UnifiedProgressViewSet, CurriculumTopicNodeViewSet,
     ContentEngineViewSet, AssessmentEngineViewSet, EventAnalyticsViewSet,
-    UnifiedSearchViewSet, ContentRecommendationViewSet
+    UnifiedSearchViewSet, ContentRecommendationViewSet,
+    PracticeContentView, PracticeContentDetailView,
+    DailyQuestViewSet
 )
 
 router = DefaultRouter()
+
+# Daily Quest & Streak
+router.register(r'daily-quest', DailyQuestViewSet, basename='daily-quest')
+router.register(r'daily_quest', DailyQuestViewSet, basename='daily_quest')
 
 # Identity & Profile
 router.register(r'profile', StudentProfileViewSet, basename='profile')
@@ -38,6 +44,7 @@ router.register(r'vocabulary', VocabularyMasteryViewSet, basename='vocabulary')
 router.register(r'grammar/topics', GrammarTopicViewSet, basename='grammar-topics')
 router.register(r'grammar/exercise', GrammarExerciseViewSet, basename='grammar-exercise')
 router.register(r'grammar/mistakes', GrammarMistakeViewSet, basename='grammar-mistakes')
+router.register(r'grammar/evaluate', GrammarEvaluationViewSet, basename='grammar-evaluate')
 
 # Curriculum
 router.register(r'curriculum/topics', CurriculumTopicNodeViewSet, basename='curriculum-topics')
@@ -67,5 +74,9 @@ router.register(r'content-recommendations', ContentRecommendationViewSet, basena
 router.register(r'subscription', SubscriptionViewSet, basename='subscription')
 
 urlpatterns = [
+    path('api/v1/practice/content', PracticeContentView.as_view(), name='practice-content-collection-noslash'),
+    path('api/v1/practice/content/', PracticeContentView.as_view(), name='practice-content-collection'),
+    path('api/v1/practice/content/<str:item_id>', PracticeContentDetailView.as_view(), name='practice-content-detail-noslash'),
+    path('api/v1/practice/content/<str:item_id>/', PracticeContentDetailView.as_view(), name='practice-content-detail'),
     path('api/v1/', include(router.urls)),
 ]

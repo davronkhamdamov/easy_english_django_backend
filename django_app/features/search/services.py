@@ -33,7 +33,7 @@ class SearchEngineService:
             'model': GrammarTopicModel,
             'content_type': 'grammar',
             'skill': 'grammar',
-            'search_fields': ['title', 'description'],
+            'search_fields': ['title', 'description', 'category', 'markdown_content'],
             'title_field': 'title',
             'desc_field': 'description',
             'cefr_field': 'cefr_level',

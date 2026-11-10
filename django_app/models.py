@@ -66,10 +66,18 @@ from django_app.features.analytics.models import (
     LearningEvent,
     AnalyticsDailySummary,
 )
+from django_app.features.daily_quest.models import (
+    DailyQuestRecord,
+    UserStreak,
+    DailyQuestSchedule,
+)
 
 __all__ = [
     'User',
     'StudentProfile',
+    'DailyQuestRecord',
+    'UserStreak',
+    'DailyQuestSchedule',
     'WordBankItem',
     'VocabularyMastery',
     'VocabularyKnowledgeNode',

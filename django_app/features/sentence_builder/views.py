@@ -12,7 +12,10 @@ class SentenceBuilderViewSet(viewsets.ModelViewSet):
     serializer_class = SentenceBuilderSubmissionSerializer
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
+            return SentenceBuilderSubmissionModel.objects.none()
         return SentenceBuilderSubmissionModel.objects.filter(user=self.request.user).order_by('-created_at')
+
 
     @action(detail=False, methods=['get'])
     def prompt(self, request):

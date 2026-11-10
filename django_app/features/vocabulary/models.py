@@ -25,6 +25,8 @@ class WordBankItem(models.Model):
 
     class Meta:
         app_label = 'django_app'
+        ordering = ['word', 'id']
+
 
     def __str__(self):
         return f"{self.word} ({self.cefr_level})"
@@ -49,6 +51,11 @@ class VocabularyMastery(models.Model):
     class Meta:
         app_label = 'django_app'
         unique_together = ('user', 'word_item', 'meaning_index')
+        indexes = [
+            models.Index(fields=['user', 'next_review_at']),
+            models.Index(fields=['user', 'mastery_level']),
+        ]
+
 
     def __str__(self):
         return f"{self.user.username} - {self.word_item.word} (Mastery: {self.mastery_level})"
