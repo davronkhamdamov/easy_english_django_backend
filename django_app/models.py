@@ -14,6 +14,7 @@ from django_app.features.vocabulary.models import (
     VocabularyEdge,
 )
 from django_app.features.grammar.models import (
+    GrammarLessonCategoryModel,
     GrammarTopicModel,
     UserGrammarTopicProgress,
     GrammarMistakeHistory,
@@ -63,6 +64,7 @@ from django_app.features.subscriptions.models import (
     SubscriptionRecord,
 )
 from django_app.features.analytics.models import (
+    LearningActivity,
     LearningEvent,
     AnalyticsDailySummary,
 )
@@ -83,6 +85,7 @@ __all__ = [
     'VocabularyKnowledgeNode',
     'VocabularyEdge',
     'GrammarTopicModel',
+    'GrammarLessonCategoryModel',
     'UserGrammarTopicProgress',
     'GrammarMistakeHistory',
     'TestResult',
@@ -106,5 +109,9 @@ __all__ = [
     'UserAchievementModel',
     'SubscriptionRecord',
     'LearningEvent',
+    'LearningActivity',
     'AnalyticsDailySummary',
 ]
+
+from django_app.features.chatgpt_practice.models import ChatGPTPracticeSession, ChatGPTLearningState
+__all__ += ['ChatGPTPracticeSession', 'ChatGPTLearningState']

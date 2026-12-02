@@ -1,5 +1,24 @@
 from rest_framework import serializers
-from .models import GrammarTopicModel, UserGrammarTopicProgress, GrammarMistakeHistory
+from .models import GrammarLessonCategoryModel, GrammarTopicModel, UserGrammarTopicProgress, GrammarMistakeHistory
+
+
+class GrammarLessonCategorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = GrammarLessonCategoryModel
+        fields = ['id', 'name', 'description', 'icon_name', 'order_index']
+        read_only_fields = ['id']
+
+    def create(self, validated_data):
+        from django.utils.text import slugify
+        name = validated_data['name'].strip()
+        base = slugify(name)[:50] or 'lessons'
+        candidate = base
+        suffix = 2
+        while GrammarLessonCategoryModel.objects.filter(id=candidate).exists():
+            tail = f'-{suffix}'
+            candidate = f'{base[:50-len(tail)]}{tail}'
+            suffix += 1
+        return GrammarLessonCategoryModel.objects.create(id=candidate, name=name, **{k: v for k, v in validated_data.items() if k != 'name'})
 
 
 class GrammarMistakeHistorySerializer(serializers.ModelSerializer):
@@ -17,10 +36,15 @@ class GrammarTopicSerializer(serializers.ModelSerializer):
     exercises_data = serializers.JSONField(required=False, default=list)
     prerequisite_ids = serializers.JSONField(required=False, default=list)
 
+    def validate_type(self, value):
+        if not GrammarLessonCategoryModel.objects.filter(id=value).exists():
+            raise serializers.ValidationError('Choose an existing lesson category.')
+        return value
+
     class Meta:
         model = GrammarTopicModel
         fields = [
-            'id', 'title', 'description', 'category', 'cefr_level',
+            'id', 'type', 'title', 'description', 'category', 'cefr_level',
             'order_index', 'prerequisite_ids', 'icon_name',
             'markdown_content', 'rules_data', 'exercises_data',
             'rules', 'exercises'
@@ -47,6 +71,33 @@ class GrammarTopicSerializer(serializers.ModelSerializer):
         return super().create(validated_data)
 
 
+class GrammarTopicSummarySerializer(serializers.ModelSerializer):
+    """Small roadmap payload; lesson content is fetched from the detail route."""
+
+    class Meta:
+        model = GrammarTopicModel
+        fields = [
+            'id', 'type', 'title', 'description', 'category', 'cefr_level',
+            'order_index', 'prerequisite_ids', 'icon_name',
+        ]
+
+
+class GrammarLessonSerializer(serializers.ModelSerializer):
+    """Lesson view omits duplicated/admin-only fields while keeping lesson content."""
+
+    exercises = serializers.SerializerMethodField()
+
+    class Meta:
+        model = GrammarTopicModel
+        fields = [
+            'id', 'type', 'title', 'description', 'category', 'cefr_level',
+            'markdown_content', 'exercises',
+        ]
+
+    def get_exercises(self, obj):
+        return obj.exercises_data or []
+
+
 class GrammarEvaluationRequestSerializer(serializers.Serializer):
     user_sentence = serializers.CharField(required=True)
     target_word = serializers.CharField(required=False, allow_blank=True, default='')
@@ -66,7 +117,7 @@ class GrammarEvaluationResponseSerializer(serializers.Serializer):
 class GrammarExerciseSubmissionSerializer(serializers.Serializer):
     topic_id = serializers.CharField(required=True)
     answers = serializers.DictField(child=serializers.CharField(), required=True)
-    time_spent_seconds = serializers.IntegerField(required=False, default=0)
+    time_spent_seconds = serializers.IntegerField(required=False, default=0, min_value=0, max_value=86400)
 
 
 class GrammarMistakeLogSerializer(serializers.Serializer):

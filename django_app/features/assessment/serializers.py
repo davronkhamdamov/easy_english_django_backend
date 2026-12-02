@@ -53,15 +53,20 @@ class MockExamPaperSerializer(serializers.ModelSerializer):
 class MockExamSubmissionSerializer(serializers.Serializer):
     exam_paper_id = serializers.CharField(required=True)
     exam_type = serializers.CharField(required=False, default='academic')
-    time_taken_seconds = serializers.IntegerField(required=False, default=0)
+    time_taken_seconds = serializers.IntegerField(required=False, default=0, min_value=0, max_value=86400)
     user_answers = serializers.DictField(child=serializers.CharField(), required=True)
 
 
 class MockExamResultSerializer(serializers.ModelSerializer):
+    answer_analysis = serializers.SerializerMethodField()
+
+    def get_answer_analysis(self, obj):
+        return (obj.detailed_feedback or {}).get('answer_analysis', [])
+
     class Meta:
         model = MockExamResultModel
         fields = '__all__'
-        read_only_fields = ['id', 'user', 'created_at']
+        read_only_fields = ['id', 'user', 'created_at', 'client_event_id']
 
 
 class AssessmentSubmissionSerializer(serializers.Serializer):
@@ -72,6 +77,7 @@ class AssessmentSubmissionSerializer(serializers.Serializer):
     content_id = serializers.CharField()
     user_answers = serializers.JSONField()
     metadata = serializers.JSONField(required=False, default=dict)
+    time_spent_seconds = serializers.IntegerField(required=False, default=0, min_value=0, max_value=86400)
 
 
 class AssessmentResultSerializer(serializers.Serializer):

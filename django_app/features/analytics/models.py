@@ -1,5 +1,6 @@
 import uuid
 from django.db import models
+from django.utils import timezone
 from django_app.features.identity.models import User
 
 
@@ -21,6 +22,32 @@ class LearningEvent(models.Model):
         ]
 
 
+class LearningActivity(models.Model):
+    """A completed non-practice activity used for reliable dashboard totals."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='learning_activities')
+    activity_type = models.CharField(max_length=40)
+    module_type = models.CharField(max_length=50)
+    duration_seconds = models.PositiveIntegerField(default=0)
+    client_event_id = models.UUIDField(null=True, blank=True)
+    occurred_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        app_label = 'django_app'
+        indexes = [models.Index(fields=['user', 'occurred_at'], name='learnact_user_time_idx')]
+        constraints = [
+            models.CheckConstraint(
+                check=models.Q(duration_seconds__lte=86400),
+                name='learn_activity_duration_max',
+            ),
+            models.UniqueConstraint(
+                fields=['user', 'client_event_id'],
+                condition=models.Q(client_event_id__isnull=False),
+                name='uniq_learn_act_client_event',
+            ),
+        ]
+
+
 class AnalyticsDailySummary(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='analytics_summaries')
@@ -39,4 +66,4 @@ class AnalyticsDailySummary(models.Model):
 
     class Meta:
         app_label = 'django_app'
-        unique_together = ('user', 'date')
+        constraints = [models.UniqueConstraint(fields=['user', 'date'], name='uniq_analytics_user_date')]

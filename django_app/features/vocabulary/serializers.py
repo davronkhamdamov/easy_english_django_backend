@@ -13,6 +13,16 @@ class WordBankItemSerializer(serializers.ModelSerializer):
         model = WordBankItem
         fields = '__all__'
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        for field in ['mastery_level', 'interval_days', 'easiness_factor',
+                      'repetition_count', 'last_reviewed_at', 'next_review_at']:
+            value = getattr(instance, f'personal_{field}', None)
+            if value is not None:
+                value = value.isoformat() if hasattr(value, 'isoformat') else value
+            data[field] = value
+        return data
+
     def get_definition(self, obj):
         if obj.meanings and isinstance(obj.meanings, list) and len(obj.meanings) > 0:
             first = obj.meanings[0]
@@ -47,6 +57,7 @@ class VocabularyReviewSubmissionSerializer(serializers.Serializer):
     repetition_count = serializers.IntegerField(required=False, default=0)
     interval_days = serializers.IntegerField(required=False, default=1)
     mastery_level = serializers.IntegerField(required=False, default=1)
+    time_spent_seconds = serializers.IntegerField(required=False, default=0, min_value=0, max_value=86400)
 
 
 class VocabularyKnowledgeNodeSerializer(serializers.ModelSerializer):

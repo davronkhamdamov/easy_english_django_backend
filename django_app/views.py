@@ -19,6 +19,7 @@ from django_app.features.vocabulary.views import (
     VocabularyKnowledgeGraphViewSet,
 )
 from django_app.features.grammar.views import (
+    GrammarLessonCategoryViewSet,
     GrammarTopicViewSet,
     GrammarExerciseViewSet,
     GrammarMistakeViewSet,
@@ -125,6 +126,7 @@ __all__ = [
     'VocabularyMasteryViewSet',
     'VocabularyKnowledgeGraphViewSet',
     'GrammarTopicViewSet',
+    'GrammarLessonCategoryViewSet',
     'GrammarExerciseViewSet',
     'GrammarMistakeViewSet',
     'GrammarEvaluationViewSet',

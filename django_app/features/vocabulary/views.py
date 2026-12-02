@@ -3,6 +3,9 @@ from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.utils import timezone
+from django.db import transaction
+from django.db.models import OuterRef, Subquery
+from rest_framework.exceptions import ValidationError
 
 from .models import WordBankItem, VocabularyMastery, VocabularyKnowledgeNode, VocabularyEdge
 from .serializers import (
@@ -10,6 +13,7 @@ from .serializers import (
     VocabularyReviewSubmissionSerializer, VocabularyKnowledgeNodeSerializer,
     VocabularyEdgeSerializer
 )
+from django_app.features.analytics.services import AnalyticsService
 from django_app.features.reading.models import ReadingLessonModel
 from django_app.features.reading.serializers import ReadingLessonSerializer
 from django_app.features.listening.models import PodcastLessonModel
@@ -23,8 +27,26 @@ class WordBankViewSet(viewsets.ModelViewSet):
     queryset = WordBankItem.objects.all()
     serializer_class = WordBankItemSerializer
 
+    http_method_names = ['get', 'post', 'delete', 'head', 'options']
+
     def get_queryset(self):
-        return self.queryset.order_by('word', 'id')
+        if not self.request.user.is_authenticated:
+            return self.queryset.none()
+        mastery = VocabularyMastery.objects.filter(
+            user=self.request.user, word_item=OuterRef('pk'), meaning_index=0,
+        )
+        fields = ['mastery_level', 'interval_days', 'easiness_factor',
+                  'repetition_count', 'last_reviewed_at', 'next_review_at']
+        return self.queryset.filter(
+            vocabularymastery__user=self.request.user,
+            vocabularymastery__meaning_index=0,
+        ).annotate(**{
+            f'personal_{field}': Subquery(mastery.values(field)[:1])
+            for field in fields
+        }).order_by('word', 'id')
+
+    def _word_data(self, item):
+        return self.get_serializer(self.get_queryset().get(pk=item.pk)).data
 
     def create(self, request, *args, **kwargs):
         """
@@ -103,42 +125,22 @@ class WordBankViewSet(viewsets.ModelViewSet):
             mastery, _ = VocabularyMastery.objects.get_or_create(
                 user=request.user,
                 word_item=item,
+                meaning_index=0,
                 defaults={
-                    'mastery_level': int(data.get('mastery_level', 1)),
-                    'easiness_factor': float(data.get('easiness_factor', 2.5)),
-                    'repetition_count': int(data.get('repetition_count', 0)),
-                    'interval_days': int(data.get('interval_days', 0)),
-                    'last_reviewed_at': now,
-                    'next_review_at': now + timezone.timedelta(days=1),
+                    'mastery_level': 0,
+                    'easiness_factor': 2.5,
+                    'repetition_count': 0,
+                    'interval_days': 0,
+                    'last_reviewed_at': None,
+                    'next_review_at': now,
                 }
             )
 
-        serializer = self.get_serializer(item)
-        res_data = dict(serializer.data)
-        if mastery:
-            res_data['mastery_level'] = mastery.mastery_level
-            res_data['interval_days'] = mastery.interval_days
-            res_data['easiness_factor'] = mastery.easiness_factor
-            res_data['repetition_count'] = mastery.repetition_count
-            res_data['next_review_at'] = mastery.next_review_at.isoformat() if mastery.next_review_at else None
-
-        return Response(res_data, status=status.HTTP_201_CREATED)
+        return Response(self._word_data(item), status=status.HTTP_201_CREATED)
 
     def destroy(self, request, *args, **kwargs):
-        """
-        Removes word item from user's Word Bank (or deletes VocabularyMastery).
-        """
-        try:
-            item = self.get_object()
-        except Exception:
-            raw_id = kwargs.get('pk')
-            item = WordBankItem.objects.filter(word__iexact=str(raw_id)).first()
-            if not item:
-                return Response(status=status.HTTP_204_NO_CONTENT)
-
-        if request.user and request.user.is_authenticated:
-            VocabularyMastery.objects.filter(user=request.user, word_item=item).delete()
-
+        item = self.get_object()
+        VocabularyMastery.objects.filter(user=request.user, word_item=item).delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=False, methods=['get'])
@@ -146,48 +148,30 @@ class WordBankViewSet(viewsets.ModelViewSet):
         """
         Returns cards due for SM-2 Spaced Repetition review.
         """
-        now = timezone.now()
-        if request.user and request.user.is_authenticated:
-            due_masteries = VocabularyMastery.objects.filter(
-                user=request.user,
-                next_review_at__lte=now
-            ).select_related('word_item')
-            if due_masteries.exists():
-                items = [m.word_item for m in due_masteries]
-                serializer = self.get_serializer(items, many=True)
-                return Response(serializer.data)
-
-        items = self.get_queryset()[:5]
-        serializer = self.get_serializer(items, many=True)
-        return Response(serializer.data)
+        items = self.get_queryset().filter(personal_next_review_at__lte=timezone.now())
+        return Response(self.get_serializer(items, many=True).data)
 
     @action(detail=True, methods=['post'])
+    @transaction.atomic
     def review(self, request, pk=None):
         """
         Submits review rating and advances SM-2 spaced repetition parameters.
         """
-        try:
-            item = self.get_object()
-        except Exception:
-            item = WordBankItem.objects.filter(word__iexact=str(pk)).first()
-            if not item:
-                return Response({'error': 'WordBankItem not found.'}, status=status.HTTP_404_NOT_FOUND)
-
-        rating_str = str(request.data.get('rating', 'good')).lower()
-        now = timezone.now()
-
-        mastery, _ = VocabularyMastery.objects.get_or_create(
-            user=request.user,
-            word_item=item,
-            defaults={
-                'mastery_level': 1,
-                'easiness_factor': 2.5,
-                'interval_days': 1,
-                'repetition_count': 1,
-                'last_reviewed_at': now,
-                'next_review_at': now + timezone.timedelta(days=1),
-            }
+        item = self.get_object()
+        rating_str = str(request.data.get('rating', '')).lower()
+        if rating_str not in ['again', 'hard', 'good', 'easy']:
+            raise ValidationError({'rating': 'Choose again, hard, good, or easy.'})
+        mastery = VocabularyMastery.objects.select_for_update().get(
+            user=request.user, word_item=item, meaning_index=0,
         )
+
+        activity, created = AnalyticsService.record_completed_activity(
+            request.user, 'review_completed', 'vocabulary',
+            request.data.get('time_spent_seconds', 0), request.headers.get('Idempotency-Key'),
+        )
+        if not created:
+            return Response(self._word_data(item))
+        now = timezone.now()
 
         ef = mastery.easiness_factor
         rep = mastery.repetition_count
@@ -226,12 +210,7 @@ class WordBankViewSet(viewsets.ModelViewSet):
         mastery.times_reviewed += 1
         mastery.save()
 
-        res_data = dict(self.get_serializer(item).data)
-        res_data['mastery_level'] = mastery.mastery_level
-        res_data['interval_days'] = mastery.interval_days
-        res_data['easiness_factor'] = mastery.easiness_factor
-        res_data['next_review_at'] = mastery.next_review_at.isoformat()
-        return Response(res_data, status=status.HTTP_200_OK)
+        return Response(self._word_data(item), status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['get'])
     def search(self, request):
@@ -263,6 +242,7 @@ class VocabularyMasteryViewSet(viewsets.ModelViewSet):
 
 
     @action(detail=False, methods=['post'], url_path='review')
+    @transaction.atomic
     def record_review(self, request):
         """
         Updates vocabulary mastery level, calculates SM-2 parameters, and records next_review_at timestamp.
@@ -284,6 +264,14 @@ class VocabularyMasteryViewSet(viewsets.ModelViewSet):
         word_item = WordBankItem.objects.filter(id=word_item_id).first()
         if not word_item:
             return Response({'error': 'WordBankItem not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        activity, created = AnalyticsService.record_completed_activity(
+            request.user, 'review_completed', 'vocabulary',
+            data.get('time_spent_seconds', 0), request.headers.get('Idempotency-Key'),
+        )
+        if not created:
+            mastery_obj = VocabularyMastery.objects.filter(user=request.user, word_item=word_item).first()
+            return Response(VocabularyMasterySerializer(mastery_obj).data, status=status.HTTP_200_OK)
 
         mastery_obj, created = VocabularyMastery.objects.get_or_create(
             user=request.user,

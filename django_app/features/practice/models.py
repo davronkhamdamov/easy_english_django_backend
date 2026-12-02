@@ -45,6 +45,7 @@ class PracticeAttempt(models.Model):
     time_spent_seconds = models.IntegerField(default=0)
     weakness_tags = models.JSONField(default=list)  # e.g. ["Conditionals", "True/False/Not Given"]
     metadata = models.JSONField(default=dict)
+    client_event_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
@@ -54,6 +55,17 @@ class PracticeAttempt(models.Model):
             models.Index(fields=['user', '-created_at']),
             models.Index(fields=['user', 'module_type']),
             models.Index(fields=['user', 'skill']),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                check=models.Q(time_spent_seconds__gte=0, time_spent_seconds__lte=86400),
+                name='practice_duration_24h_chk',
+            ),
+            models.UniqueConstraint(
+                fields=['user', 'client_event_id'],
+                condition=models.Q(client_event_id__isnull=False),
+                name='uniq_practice_client_event',
+            ),
         ]
 
 

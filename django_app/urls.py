@@ -17,7 +17,7 @@ from .views import (
     ContentEngineViewSet, AssessmentEngineViewSet, EventAnalyticsViewSet,
     UnifiedSearchViewSet, ContentRecommendationViewSet,
     PracticeContentView, PracticeContentDetailView,
-    DailyQuestViewSet
+    DailyQuestViewSet, GrammarLessonCategoryViewSet
 )
 
 router = DefaultRouter()
@@ -42,6 +42,7 @@ router.register(r'vocabulary', VocabularyMasteryViewSet, basename='vocabulary')
 
 # Grammar
 router.register(r'grammar/topics', GrammarTopicViewSet, basename='grammar-topics')
+router.register(r'grammar/categories', GrammarLessonCategoryViewSet, basename='grammar-categories')
 router.register(r'grammar/exercise', GrammarExerciseViewSet, basename='grammar-exercise')
 router.register(r'grammar/mistakes', GrammarMistakeViewSet, basename='grammar-mistakes')
 router.register(r'grammar/evaluate', GrammarEvaluationViewSet, basename='grammar-evaluate')
@@ -74,6 +75,7 @@ router.register(r'content-recommendations', ContentRecommendationViewSet, basena
 router.register(r'subscription', SubscriptionViewSet, basename='subscription')
 
 urlpatterns = [
+    path('api/v1/chatgpt-practice/', include('django_app.features.chatgpt_practice.urls')),
     path('api/v1/practice/content', PracticeContentView.as_view(), name='practice-content-collection-noslash'),
     path('api/v1/practice/content/', PracticeContentView.as_view(), name='practice-content-collection'),
     path('api/v1/practice/content/<str:item_id>', PracticeContentDetailView.as_view(), name='practice-content-detail-noslash'),

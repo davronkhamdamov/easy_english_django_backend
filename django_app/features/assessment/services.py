@@ -13,7 +13,8 @@ class AssessmentService:
     the AIEngineClient boundary for writing & speaking evaluation.
     """
     @classmethod
-    def evaluate(cls, user, module_type, content_id, user_answers, metadata=None):
+    def evaluate(cls, user, module_type, content_id, user_answers, metadata=None,
+                 time_spent_seconds=0, client_event_id=None):
         metadata = metadata or {}
         score = 0.0
         max_score = 100.0
@@ -94,11 +95,20 @@ class AssessmentService:
         }
 
         # Log practice attempt safely via PracticeAttemptService
-        try:
-            from django_app.features.practice.services import PracticeAttemptService
-            PracticeAttemptService.log_attempt(user=user, module_type=module_type, data=result)
-        except Exception:
-            pass
+        from django_app.features.practice.services import PracticeAttemptService
+        PracticeAttemptService.log_attempt(
+            user=user,
+            module_type=module_type,
+            score=score,
+            max_score=max_score,
+            time_spent_seconds=time_spent_seconds,
+            band_score=band_score,
+            correct_answers=int(metadata.get('correct_answers', 0)),
+            total_questions=(len(user_answers) if hasattr(user_answers, '__len__') else 0),
+            weakness_tags=weakness_tags,
+            metadata={'content_id': content_id, **metadata},
+            client_event_id=client_event_id,
+        )
 
         return result
 

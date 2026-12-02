@@ -48,6 +48,7 @@ class PracticeAttemptViewSet(viewsets.ModelViewSet):
             score=data['score'],
             max_score=data.get('max_score', 10.0),
             time_spent_seconds=data.get('time_spent_seconds', 0),
+            client_event_id=request.headers.get('Idempotency-Key'),
             skill=data.get('skill'),
             band_score=data.get('band_score'),
             correct_answers=data.get('correct_answers', 0),

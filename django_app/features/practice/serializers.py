@@ -6,14 +6,14 @@ class PracticeAttemptSerializer(serializers.ModelSerializer):
     class Meta:
         model = PracticeAttempt
         fields = '__all__'
-        read_only_fields = ['id', 'user', 'accuracy_rate', 'created_at']
+        read_only_fields = ['id', 'user', 'accuracy_rate', 'created_at', 'client_event_id']
 
 
 class PracticeAttemptLogInputSerializer(serializers.Serializer):
     module_type = serializers.CharField(required=True, help_text="One of 10 practice types")
     score = serializers.FloatField(required=True)
     max_score = serializers.FloatField(required=False, default=10.0)
-    time_spent_seconds = serializers.IntegerField(required=False, default=0)
+    time_spent_seconds = serializers.IntegerField(required=False, default=0, min_value=0, max_value=86400)
     skill = serializers.CharField(required=False, allow_null=True, allow_blank=True)
     band_score = serializers.FloatField(required=False, allow_null=True)
     correct_answers = serializers.IntegerField(required=False, default=0)

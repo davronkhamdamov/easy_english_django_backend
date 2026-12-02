@@ -2,13 +2,34 @@ from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.utils import timezone
+from django.db import transaction
 
-from .models import GrammarTopicModel, UserGrammarTopicProgress, GrammarMistakeHistory
+from .models import GrammarLessonCategoryModel, GrammarTopicModel, UserGrammarTopicProgress, GrammarMistakeHistory
 from .serializers import (
-    GrammarTopicSerializer, GrammarMistakeHistorySerializer,
+    GrammarLessonCategorySerializer,
+    GrammarTopicSerializer, GrammarTopicSummarySerializer, GrammarLessonSerializer,
+    GrammarMistakeHistorySerializer,
     GrammarExerciseSubmissionSerializer, GrammarMistakeLogSerializer,
     GrammarEvaluationRequestSerializer, GrammarEvaluationResponseSerializer
 )
+from django_app.features.analytics.services import AnalyticsService
+
+
+class GrammarLessonCategoryViewSet(viewsets.ModelViewSet):
+    queryset = GrammarLessonCategoryModel.objects.all()
+    serializer_class = GrammarLessonCategorySerializer
+    permission_classes = [permissions.AllowAny]
+
+    def paginate_queryset(self, queryset):
+        if self.request.query_params.get('paginate') == 'false':
+            return None
+        return super().paginate_queryset(queryset)
+
+    def destroy(self, request, *args, **kwargs):
+        category = self.get_object()
+        if GrammarTopicModel.objects.filter(type=category.id).exists():
+            return Response({'detail': 'Move or delete lessons in this category first.'}, status=status.HTTP_409_CONFLICT)
+        return super().destroy(request, *args, **kwargs)
 
 
 class GrammarTopicViewSet(viewsets.ModelViewSet):
@@ -19,6 +40,13 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.AllowAny]
     serializer_class = GrammarTopicSerializer
 
+    def get_serializer_class(self):
+        if self.action == 'list' and self.request.query_params.get('summary') == 'true':
+            return GrammarTopicSummarySerializer
+        if self.action == 'retrieve' and self.request.query_params.get('view') == 'lesson':
+            return GrammarLessonSerializer
+        return super().get_serializer_class()
+
     def get_queryset(self):
         from django.db.models import Q
         qs = GrammarTopicModel.objects.all().order_by('order_index', 'title')
@@ -28,6 +56,9 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
         cat = self.request.query_params.get('category')
         if cat and cat != 'All' and cat != 'all':
             qs = qs.filter(category__iexact=cat)
+        lesson_type = self.request.query_params.get('type')
+        if lesson_type and lesson_type.lower() not in ('all', '*'):
+            qs = qs.filter(type__iexact=lesson_type)
         search = self.request.query_params.get('search')
         if search:
             qs = qs.filter(
@@ -35,6 +66,8 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
                 Q(description__icontains=search) |
                 Q(category__icontains=search)
             )
+        if self.action == 'list' and self.request.query_params.get('summary') == 'true':
+            qs = qs.defer('markdown_content', 'rules_data', 'exercises_data')
         return qs
 
     def paginate_queryset(self, queryset):
@@ -52,7 +85,7 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
         
         results = []
         for p in weak_topics:
-            data = GrammarTopicSerializer(p.topic).data
+            data = GrammarTopicSummarySerializer(p.topic).data
             data['mastery_percentage'] = p.mastery_percentage
             data['status'] = p.status
             results.append(data)
@@ -294,6 +327,7 @@ class GrammarExerciseViewSet(viewsets.ViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     @action(detail=False, methods=['post'], url_path='submit')
+    @transaction.atomic
     def submit_exercise(self, request):
         serializer = GrammarExerciseSubmissionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -304,6 +338,20 @@ class GrammarExerciseViewSet(viewsets.ViewSet):
         topic = GrammarTopicModel.objects.filter(id=topic_id).first()
         if not topic:
             return Response({'error': 'GrammarTopic not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        activity, created = AnalyticsService.record_completed_activity(
+            request.user, 'exercise_completed', 'grammar',
+            serializer.validated_data.get('time_spent_seconds', 0),
+            request.headers.get('Idempotency-Key'),
+        )
+        if not created:
+            progress = UserGrammarTopicProgress.objects.filter(user=request.user, topic=topic).first()
+            return Response({
+                'status': 'success', 'topic_id': topic_id,
+                'new_mastery_percentage': progress.mastery_percentage if progress else 0,
+                'new_topic_status': progress.status if progress else 'current',
+                'message': 'Exercise submission was already recorded.'
+            })
 
         exercises = topic.exercises_data
         correct_count = 0

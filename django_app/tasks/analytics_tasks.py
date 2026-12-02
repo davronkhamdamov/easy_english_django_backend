@@ -1,13 +1,14 @@
 import datetime
+from datetime import time
 from celery import shared_task
-from django.db import transaction
 from django.utils import timezone
 from django.contrib.auth import get_user_model
 
 from django_app.shared.tasks import BaseTask
-from django_app.features.analytics.models import LearningEvent, AnalyticsDailySummary
+from django_app.features.analytics.models import LearningActivity
+from django_app.features.analytics.services import AnalyticsService
 from django_app.features.practice.models import PracticeAttempt
-from django_app.features.vocabulary.models import VocabularyMastery
+from django_app.features.assessment.models import MockExamResultModel
 
 User = get_user_model()
 
@@ -27,46 +28,19 @@ def async_aggregate_daily_summary(self, user_id: str, date_str: str = None, requ
     else:
         target_date = timezone.now().date()
 
-    attempts = PracticeAttempt.objects.filter(user=user, created_at__date=target_date)
-    events = LearningEvent.objects.filter(user=user, created_at__date=target_date)
-
-    total_attempts = attempts.count()
-    total_time = sum(a.time_spent_seconds for a in attempts)
-    modules_practiced = list(set(attempts.values_list('module_type', flat=True)))
-    accuracy_list = [a.accuracy_rate for a in attempts if a.accuracy_rate is not None]
-    avg_accuracy = (sum(accuracy_list) / len(accuracy_list)) if accuracy_list else 0.0
-
-    bands = [a.score for a in attempts if a.score and a.score <= 9.0]
-    best_band = max(bands) if bands else None
-
-    vocab_reviews = VocabularyMastery.objects.filter(user=user, last_reviewed_at__date=target_date).count()
-
-    with transaction.atomic():
-        summary, _ = AnalyticsDailySummary.objects.select_for_update().update_or_create(
-            user=user,
-            date=target_date,
-            defaults={
-                'total_practice_attempts': total_attempts,
-                'total_time_spent_seconds': total_time,
-                'modules_practiced': modules_practiced,
-                'skills_practiced': modules_practiced,
-                'average_accuracy_rate': round(avg_accuracy, 1),
-                'best_band_score': best_band,
-                'events_count': events.count(),
-                'vocabulary_reviewed_count': vocab_reviews,
-                'summary_data': {
-                    'aggregation_engine': 'Celery Analytics Worker',
-                    'updated_at': timezone.now().isoformat(),
-                }
-            }
-        )
+    summary = AnalyticsService.compute_daily_summary(user, target_date)
+    summary.summary_data = {
+        'aggregation_engine': 'Celery Analytics Worker',
+        'updated_at': timezone.now().isoformat(),
+    }
+    summary.save(update_fields=['summary_data', 'updated_at'])
 
     return {
         'status': 'success',
         'user_id': str(user_id),
         'date': target_date.isoformat(),
-        'total_attempts': total_attempts,
-        'average_accuracy': avg_accuracy,
+        'total_attempts': summary.total_practice_attempts,
+        'average_accuracy': summary.average_accuracy_rate,
         'request_id': request_id
     }
 
@@ -77,7 +51,17 @@ def aggregate_all_daily_summaries(self):
     Periodic Celery Beat task aggregating daily analytics summaries for all users active today.
     """
     today = timezone.now().date()
-    active_user_ids = list(PracticeAttempt.objects.filter(created_at__date=today).values_list('user_id', flat=True).distinct())
+    day_start = timezone.make_aware(datetime.datetime.combine(today, time.min))
+    day_end = day_start + timezone.timedelta(days=1)
+    active_user_ids = set(PracticeAttempt.objects.filter(
+        created_at__gte=day_start, created_at__lt=day_end
+    ).values_list('user_id', flat=True).distinct())
+    active_user_ids.update(LearningActivity.objects.filter(
+        occurred_at__gte=day_start, occurred_at__lt=day_end
+    ).values_list('user_id', flat=True).distinct())
+    active_user_ids.update(MockExamResultModel.objects.filter(
+        created_at__gte=day_start, created_at__lt=day_end
+    ).values_list('user_id', flat=True).distinct())
 
     enqueued = 0
     for uid in active_user_ids:

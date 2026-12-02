@@ -29,10 +29,11 @@ class EventBus:
         for handler in handlers:
             try:
                 handler(event)
-            except Exception as e:
-                # EventBus log fallback instead of swallowing silently
+            except Exception:
                 import logging
-                logging.getLogger(__name__).error(f"Error in EventBus handler for {event_type}: {e}")
+                logging.getLogger(__name__).exception(
+                    'EventBus handler failed for event type %s', event_type
+                )
         return event
 
     @classmethod

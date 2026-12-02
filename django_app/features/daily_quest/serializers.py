@@ -7,6 +7,7 @@ class DailyQuestSerializer(serializers.Serializer):
     quest_type = serializers.CharField()
     title = serializers.CharField()
     subtitle = serializers.CharField()
+    paper_id = serializers.CharField()
     target_id = serializers.CharField(allow_blank=True)
     action_route = serializers.CharField()
     is_completed = serializers.BooleanField()

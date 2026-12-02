@@ -140,6 +140,7 @@ class MockExamResultModel(models.Model):
     total_reading_questions = models.IntegerField(default=40)
     total_listening_questions = models.IntegerField(default=40)
     time_taken_seconds = models.IntegerField(default=0)
+    client_event_id = models.UUIDField(null=True, blank=True)
     user_answers = models.JSONField(default=dict)
     all_questions = models.JSONField(default=list)
     detailed_feedback = models.JSONField(default=dict)
@@ -147,6 +148,18 @@ class MockExamResultModel(models.Model):
 
     class Meta:
         app_label = 'django_app'
+        indexes = [models.Index(fields=['user', 'created_at'], name='mock_user_created_idx')]
+        constraints = [
+            models.CheckConstraint(
+                check=models.Q(time_taken_seconds__gte=0, time_taken_seconds__lte=86400),
+                name='mock_duration_24h_chk',
+            ),
+            models.UniqueConstraint(
+                fields=['user', 'client_event_id'],
+                condition=models.Q(client_event_id__isnull=False),
+                name='uniq_mock_exam_client_event',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.user.email} - {self.exam_title} (Band {self.overall_band})"

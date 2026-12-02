@@ -68,6 +68,7 @@ class WordBankViewSetTests(TestCase):
             cefr_level='C2',
             meanings=[{'definition': 'Lasting for a very short time.', 'part_of_speech': 'adj'}]
         )
+        VocabularyMastery.objects.create(user=self.user, word_item=item)
         view = WordBankViewSet.as_view({'post': 'review'})
         request = self.factory.post(f'/api/v1/wordbank/{item.id}/review/', {'rating': 'good'}, format='json')
         force_authenticate(request, user=self.user)
@@ -93,3 +94,76 @@ class WordBankViewSetTests(TestCase):
         response = view(request, pk=str(item.id))
         self.assertEqual(response.status_code, 204)
         self.assertFalse(VocabularyMastery.objects.filter(user=self.user, word_item=item).exists())
+
+    def request_action(self, action, method='get', data=None, pk=None, **headers):
+        request = getattr(self.factory, method)('/api/v1/wordbank/', data, format='json', **headers)
+        force_authenticate(request, user=self.user)
+        return WordBankViewSet.as_view({method: action})(request, **({'pk': str(pk)} if pk else {}))
+
+    def test_list_contains_only_saved_words_and_metadata(self):
+        mine = WordBankItem.objects.create(word='mine')
+        WordBankItem.objects.create(word='catalog')
+        other = User.objects.create_user(username='other', email='other@example.com')
+        theirs = WordBankItem.objects.create(word='theirs')
+        VocabularyMastery.objects.create(user=other, word_item=theirs)
+        VocabularyMastery.objects.create(user=self.user, word_item=mine, repetition_count=3, interval_days=15)
+        response = self.request_action('list')
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(response.data['results'][0]['word'], 'mine')
+        self.assertEqual(response.data['results'][0]['repetition_count'], 3)
+        self.assertEqual(response.data['results'][0]['interval_days'], 15)
+
+    def test_save_is_immediately_due_and_delete_remains_deleted(self):
+        saved = self.request_action('create', 'post', {'word': 'new'})
+        self.assertEqual(saved.status_code, 201)
+        self.assertIsNone(saved.data['last_reviewed_at'])
+        due = self.request_action('due')
+        self.assertEqual([row['id'] for row in due.data], [saved.data['id']])
+        self.request_action('destroy', 'delete', pk=saved.data['id'])
+        self.assertEqual(self.request_action('list').data['count'], 0)
+        self.assertEqual(self.request_action('due').data, [])
+        self.assertTrue(WordBankItem.objects.filter(pk=saved.data['id']).exists())
+
+    def test_no_due_cards_does_not_substitute_catalog(self):
+        from django.utils import timezone
+        word = WordBankItem.objects.create(word='later')
+        VocabularyMastery.objects.create(user=self.user, word_item=word,
+            next_review_at=timezone.now() + timezone.timedelta(days=7))
+        self.assertEqual(self.request_action('due').data, [])
+
+    def test_unsaved_word_cannot_be_reviewed(self):
+        word = WordBankItem.objects.create(word='unsaved')
+        response = self.request_action('review', 'post', {'rating': 'good'}, pk=word.pk)
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(VocabularyMastery.objects.filter(user=self.user).exists())
+
+    def test_review_retry_is_idempotent_and_progress_survives_reload(self):
+        import uuid
+        saved = self.request_action('create', 'post', {'word': 'persist'})
+        key = str(uuid.uuid4())
+        for _ in range(2):
+            response = self.request_action('review', 'post', {'rating': 'good'},
+                pk=saved.data['id'], HTTP_IDEMPOTENCY_KEY=key)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data['repetition_count'], 1)
+            self.assertEqual(response.data['interval_days'], 1)
+        mastery = VocabularyMastery.objects.get(user=self.user)
+        self.assertEqual(mastery.times_reviewed, 1)
+        row = self.request_action('list').data['results'][0]
+        self.assertEqual(row['repetition_count'], 1)
+        self.assertEqual(row['next_review_at'], response.data['next_review_at'])
+        self.assertEqual(self.request_action('due').data, [])
+
+    def test_invalid_rating_does_not_update_progress(self):
+        saved = self.request_action('create', 'post', {'word': 'valid'})
+        response = self.request_action('review', 'post', {'rating': 'invalid'}, pk=saved.data['id'])
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(VocabularyMastery.objects.get(user=self.user).times_reviewed, 0)
+
+    def test_saving_existing_word_does_not_reset_progress(self):
+        saved = self.request_action('create', 'post', {'word': 'repeat'})
+        self.request_action('review', 'post', {'rating': 'easy'}, pk=saved.data['id'])
+        repeated = self.request_action('create', 'post', {'word': 'REPEAT'})
+        self.assertEqual(repeated.data['id'], saved.data['id'])
+        self.assertEqual(repeated.data['interval_days'], 4)
+        self.assertEqual(repeated.data['repetition_count'], 1)

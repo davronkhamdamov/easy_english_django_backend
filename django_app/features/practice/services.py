@@ -1,3 +1,6 @@
+import uuid
+import logging
+from django.db import transaction
 from django.utils import timezone
 from django_app.features.identity.models import User, StudentProfile
 from .models import PracticeAttempt
@@ -23,6 +26,7 @@ class PracticeAttemptService:
     }
 
     @classmethod
+    @transaction.atomic
     def log_attempt(
         cls,
         user: User,
@@ -35,7 +39,8 @@ class PracticeAttemptService:
         correct_answers: int = 0,
         total_questions: int = 0,
         weakness_tags: list = None,
-        metadata: dict = None
+        metadata: dict = None,
+        client_event_id: str = None,
     ) -> PracticeAttempt:
         """
         Standardized tracking across all practice types.
@@ -73,8 +78,14 @@ class PracticeAttemptService:
         if metadata is None:
             metadata = {}
 
-        attempt = PracticeAttempt.objects.create(
-            user=user,
+        if client_event_id:
+            try:
+                client_event_id = uuid.UUID(str(client_event_id))
+            except (ValueError, TypeError, AttributeError):
+                from rest_framework.exceptions import ValidationError
+                raise ValidationError({'Idempotency-Key': 'Must be a UUID.'})
+
+        attempt_values = dict(
             module_type=module_clean,
             practice_type=module_clean,
             skill=skill,
@@ -84,10 +95,24 @@ class PracticeAttemptService:
             band_score=band_score,
             correct_answers=correct_answers,
             total_questions=total_questions,
-            time_spent_seconds=time_spent_seconds,
+            time_spent_seconds=min(86400, max(0, int(time_spent_seconds or 0))),
             weakness_tags=weakness_tags,
             metadata=metadata
         )
+        if client_event_id:
+            attempt, created = PracticeAttempt.objects.get_or_create(
+                user=user, client_event_id=client_event_id,
+                defaults=attempt_values,
+            )
+            if not created:
+                return attempt
+        else:
+            attempt = PracticeAttempt.objects.create(
+                user=user, client_event_id=None, **attempt_values
+            )
+
+        from django_app.features.analytics.services import AnalyticsService
+        AnalyticsService.schedule_daily_summary(user.pk, timezone.localdate())
 
         try:
             profile, _ = StudentProfile.objects.get_or_create(user=user)
@@ -95,7 +120,7 @@ class PracticeAttemptService:
             profile.last_active_date = today
             profile.save()
         except Exception:
-            pass
+            logging.getLogger(__name__).exception('Failed to update student last-active date')
 
         # Publish learning event via shared EventBus
         try:
@@ -116,6 +141,6 @@ class PracticeAttemptService:
                 }
             )
         except Exception:
-            pass
+            logging.getLogger(__name__).exception('Failed to publish practice completion event')
 
         return attempt

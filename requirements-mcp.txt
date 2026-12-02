@@ -1,0 +1,4 @@
+-r requirements.txt
+# Pin the SDK API used by this server to its supported v1 maintenance line.
+mcp>=1.28,<2
+PyJWT[crypto]>=2.10,<3

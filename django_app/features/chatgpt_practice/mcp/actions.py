@@ -1,0 +1,81 @@
+"""Transport-independent plugin actions, sharing REST validation and persistence."""
+import json
+from uuid import UUID
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import close_old_connections
+from django.db.models import Q
+from rest_framework.exceptions import ValidationError
+
+from django_app.features.identity.models import User
+from django_app.features.grammar.models import GrammarTopicModel
+from django_app.features.vocabulary.models import WordBankItem
+from ..models import ChatGPTPracticeSession
+from ..serializers import ReportSerializer, SessionCreateSerializer
+from ..services import create_session, import_report
+
+
+def resolve_user(user_id):
+    try:
+        return User.objects.get(pk=UUID(str(user_id)), is_active=True)
+    except (ValueError, DjangoValidationError, User.DoesNotExist):
+        raise ValueError('The connected Easy English account is unavailable.') from None
+
+
+def snapshot(session):
+    # JSON-safe, and no account identifiers or token data.
+    return {
+        'session_id': str(session.pk), 'schema_version': 1,
+        'content': session.content, 'prompt': session.prompt, 'report': session.report,
+        'imported_at': session.imported_at.isoformat() if session.imported_at else None,
+    }
+
+
+def run_action(user_id, name, arguments):
+    close_old_connections()
+    try:
+        user = resolve_user(user_id)
+        if name == 'find_practice_content':
+            query = arguments.get('query', '').strip()
+            kind = arguments.get('kind', 'all')
+            if len(query) > 200 or kind not in ('all', 'grammar', 'vocabulary'):
+                raise ValueError('Use a query up to 200 characters and kind all, grammar, or vocabulary.')
+            results = []
+            for model, item_kind, field in [
+                (GrammarTopicModel, 'grammar', 'title'), (WordBankItem, 'vocabulary', 'word'),
+            ]:
+                if kind not in ('all', item_kind):
+                    continue
+                items = model.objects.all()
+                if query:
+                    items = items.filter(Q(**{field + '__icontains': query}))
+                for item in items.order_by(field, 'pk')[:20]:
+                    results.append({'kind': item_kind, 'content_id': str(item.pk),
+                                    'label': getattr(item, field), 'cefr_level': item.cefr_level})
+            return {'items': results, 'limit_per_kind': 20}
+        if name == 'start_practice':
+            serializer = SessionCreateSerializer(data=arguments)
+            serializer.is_valid(raise_exception=True)
+            return snapshot(create_session(user, serializer.validated_data, delivery='plugin'))
+        if name in ('get_practice_session', 'submit_practice_report'):
+            try:
+                session_id = UUID(str(arguments['session_id']))
+                session = ChatGPTPracticeSession.objects.get(pk=session_id, user=user)
+            except (ValueError, KeyError, ChatGPTPracticeSession.DoesNotExist):
+                raise ValueError('Practice session not found for the connected account.') from None
+            if name == 'get_practice_session':
+                return snapshot(session)
+            serializer = ReportSerializer(data=arguments['report'])
+            serializer.is_valid(raise_exception=True)
+            if serializer.validated_data['session_id'] != session_id:
+                raise ValueError('Report session_id must match the requested session.')
+            report = json.loads(json.dumps(serializer.data))
+            session, result = import_report(user, session_id, report)
+            if result == 'conflict':
+                raise ValueError('This session already has a different report. Start a new practice session.')
+            return {'result': result, **snapshot(session)}
+        raise ValueError('Unknown practice tool.')
+    except ValidationError as exc:
+        raise ValueError(json.dumps(exc.detail)) from None
+    finally:
+        close_old_connections()

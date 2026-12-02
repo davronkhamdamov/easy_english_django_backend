@@ -1,5 +1,6 @@
 from datetime import timedelta
 from django.utils import timezone
+from django.db import transaction
 from django_app.features.identity.models import StudentProfile
 from django_app.features.practice.models import PracticeAttempt
 from .models import DailyQuestRecord, UserStreak, DailyQuestSchedule
@@ -56,7 +57,7 @@ class DailyQuestService:
     @classmethod
     def get_or_create_daily_quest(cls, user, target_date=None):
         if target_date is None:
-            target_date = timezone.now().date()
+            target_date = timezone.localdate()
 
         quest_info = cls.get_scheduled_or_default_quest(target_date)
         quest, created = DailyQuestRecord.objects.get_or_create(
@@ -72,17 +73,8 @@ class DailyQuestService:
             }
         )
 
-        # Check if user has an existing practice attempt for today that fulfills the quest
-        if not quest.is_completed:
-            has_attempt = PracticeAttempt.objects.filter(
-                user=user,
-                created_at__date=target_date,
-                module_type=quest.quest_type,
-            ).exists()
-            if has_attempt:
-                quest.is_completed = True
-                quest.completed_at = timezone.now()
-                quest.save(update_fields=['is_completed', 'completed_at', 'updated_at'])
+        if not quest.is_completed and cls.has_matching_submission(quest):
+            return cls.complete_daily_quest(user, target_date)
 
         streak_data = cls.get_or_sync_streak(user, target_date)
 
@@ -92,9 +84,10 @@ class DailyQuestService:
         }
 
     @classmethod
+    @transaction.atomic
     def complete_daily_quest(cls, user, target_date=None):
         if target_date is None:
-            target_date = timezone.now().date()
+            target_date = timezone.localdate()
 
         quest_info = cls.get_scheduled_or_default_quest(target_date)
         quest, _ = DailyQuestRecord.objects.get_or_create(
@@ -109,32 +102,18 @@ class DailyQuestService:
             }
         )
 
-        now = timezone.now()
-        quest.is_completed = True
-        quest.completed_at = now
-        quest.save(update_fields=['is_completed', 'completed_at', 'updated_at'])
+        quest = DailyQuestRecord.objects.select_for_update().get(pk=quest.pk)
+        if quest.is_completed or not cls.has_matching_submission(quest):
+            return {'quest': cls._serialize_quest(quest),
+                    'streak': cls.get_or_sync_streak(user, target_date)}
 
-        # Record practice attempt ledger entry if none exists for today
-        attempt_exists = PracticeAttempt.objects.filter(
-            user=user,
-            created_at__date=target_date,
-            module_type=quest.quest_type,
-        ).exists()
-        if not attempt_exists:
-            PracticeAttempt.objects.create(
-                user=user,
-                module_type=quest.quest_type,
-                practice_type=quest.quest_type,
-                skill=quest.quest_type,
-                score=9.0,
-                max_score=9.0,
-                accuracy_rate=100.0,
-                band_score=7.5,
-                metadata={'source': 'daily_quest', 'quest_id': str(quest.id)},
-            )
+        quest.is_completed = True
+        quest.completed_at = timezone.now()
+        quest.save(update_fields=['is_completed', 'completed_at', 'updated_at'])
 
         # Update streak
         streak, _ = UserStreak.objects.get_or_create(user=user)
+        streak = UserStreak.objects.select_for_update().get(pk=streak.pk)
         yesterday = target_date - timedelta(days=1)
 
         if streak.last_active_date == target_date:
@@ -166,9 +145,101 @@ class DailyQuestService:
         }
 
     @classmethod
+    def has_matching_submission(cls, quest):
+        from django_app.features.assessment.models import MockExamResultModel
+        results = MockExamResultModel.objects.filter(
+            user=quest.user, created_at__date=quest.date)
+        schedule = DailyQuestSchedule.objects.filter(date=quest.date).first()
+        if quest.target_id or (schedule and schedule.questions):
+            results = results.filter(exam_paper_id=f'daily-quest-{quest.date.isoformat()}')
+        for result in results:
+            ids = [str(q.get('id', '')) for q in result.all_questions
+                   if q.get('skill') == quest.quest_type]
+            # Use the server-graded score for the assigned skill. Unanswered
+            # questions remain in the denominator; exactly 50% does not pass.
+            correct_count = getattr(result, f'{quest.quest_type}_raw_score', 0)
+            if ids and correct_count * 2 > len(ids):
+                return True
+        return False
+
+    @classmethod
+    def resolve_paper(cls, paper_id):
+        """Resolve today's assignment through the same content path for opening and grading."""
+        today = timezone.localdate()
+        if paper_id != f'daily-quest-{today.isoformat()}':
+            return None
+        from django_app.features.assessment.views import MockExamViewSet
+        from django_app.features.assessment.models import MockExamPaperModel
+        from django_app.features.assessment.serializers import MockExamPaperSerializer
+        from django_app.features.practice.content_store import PracticeContentStore
+        info = cls.get_scheduled_or_default_quest(today)
+        skill = info['quest_type']
+        item = None
+        if info['questions']:
+            item = info
+        elif info['target_id']:
+            item = next((item for item in PracticeContentStore.list_items()
+                         if str(item.get('id')) == info['target_id']), None)
+        if item is not None:
+            if item.get('module', skill) != skill:
+                return None
+            questions = []
+            for index, question in enumerate(item.get('questions') or [], 1):
+                questions.append({
+                    **question,
+                    'id': str(question.get('id') or f'{paper_id}-q{index}'),
+                    'question_type': question.get('question_type') or question.get('questionType') or question.get('type') or 'multiple_choice',
+                    'prompt': question.get('prompt') or question.get('question_text') or question.get('questionText') or question.get('text') or '',
+                    'options': question.get('options') or question.get('answer_options') or question.get('choices') or [],
+                    'correct_answer': question.get('correct_answer') or question.get('correctAnswer') or question.get('answer') or '',
+                })
+            section = {
+                'id': f'{paper_id}-{skill}', 'skill': skill, 'title': info['title'],
+                'time_limit_minutes': info['duration_mins'],
+                'audio_url': item.get('audio_url') or item.get('audioUrl'),
+                'questions': questions if skill == 'listening' else [],
+                'passages': [{'id': f'{paper_id}-passage', 'title': info['title'],
+                              'content': item.get('passage_text') or item.get('passageText') or item.get('content') or '',
+                              'questions': questions}] if skill == 'reading' else [],
+            }
+            paper = {'sections': [section], 'exam_type': 'academic'}
+        else:
+            papers = list(MockExamPaperSerializer(MockExamPaperModel.objects.all(), many=True).data)
+            papers += MockExamViewSet._practice_papers()
+            papers += MockExamViewSet._reading_lesson_papers()
+            if info['target_id']:
+                papers = [paper for paper in papers if paper['id'] == info['target_id']]
+            paper = next((paper for paper in sorted(papers, key=lambda p: p['id'])
+                          if cls._has_playable_content(paper, skill)), None)
+            if paper is None:
+                return None
+        if not cls._has_playable_content(paper, skill):
+            return None
+        sections = [section for section in paper['sections'] if section.get('skill') == skill]
+        return {**paper, 'id': paper_id, 'title': info['title'],
+                'duration_minutes': info['duration_mins'], 'sections': sections}
+
+    @staticmethod
+    def _has_playable_content(paper, skill):
+        sections = [section for section in paper.get('sections', [])
+                    if section.get('skill') == skill]
+        questions = [question for section in sections
+                     for question in (section.get('questions') or [])]
+        passages = [passage for section in sections
+                    for passage in section.get('passages', [])]
+        questions += [question for passage in passages
+                      for question in passage.get('questions', [])]
+        if not questions:
+            return False
+        if skill == 'listening':
+            audio_urls = {section.get('audio_url') for section in sections}
+            return len(audio_urls) == 1 and bool(next(iter(audio_urls)))
+        return any(str(passage.get('content', '')).strip() for passage in passages)
+
+    @classmethod
     def activate_freeze(cls, user, target_date=None):
         if target_date is None:
-            target_date = timezone.now().date()
+            target_date = timezone.localdate()
 
         streak, _ = UserStreak.objects.get_or_create(user=user)
         if streak.streak_freeze_count > 0:
@@ -181,7 +252,7 @@ class DailyQuestService:
     @classmethod
     def get_or_sync_streak(cls, user, today=None):
         if today is None:
-            today = timezone.now().date()
+            today = timezone.localdate()
 
         streak, _ = UserStreak.objects.get_or_create(
             user=user,
@@ -263,6 +334,7 @@ class DailyQuestService:
             'title': quest.title,
             'subtitle': quest.subtitle,
             'target_id': quest.target_id,
+            'paper_id': f'daily-quest-{quest.date.isoformat()}',
             'action_route': quest.action_route,
             'is_completed': quest.is_completed,
             'completed_at': quest.completed_at.isoformat() if quest.completed_at else None,

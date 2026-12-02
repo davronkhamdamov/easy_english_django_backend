@@ -2,6 +2,22 @@ from django.db import models
 from django_app.features.identity.models import User
 
 
+class GrammarLessonCategoryModel(models.Model):
+    """A user-managed bucket that groups related grammar and IELTS lessons."""
+    id = models.SlugField(max_length=50, primary_key=True)
+    name = models.CharField(max_length=120, unique=True)
+    description = models.TextField(blank=True, default='')
+    icon_name = models.CharField(max_length=50, default='book')
+    order_index = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        app_label = 'django_app'
+        ordering = ['order_index', 'name']
+
+    def __str__(self):
+        return self.name
+
+
 class GrammarMistakeHistory(models.Model):
     """
     Aggregates long-term grammar mistakes detected across Writing, Speaking, Sentence Builder, and Exercises.
@@ -34,6 +50,7 @@ class GrammarTopicModel(models.Model):
     Grammar topic in adaptive roadmap graph with rich DSRichMarkdown lesson support.
     """
     id = models.CharField(max_length=100, primary_key=True)
+    type = models.CharField(max_length=50, default='grammar', db_index=True)
     title = models.CharField(max_length=200)
     description = models.TextField(blank=True, default='')
     category = models.CharField(max_length=100, default='General Grammar', blank=True)

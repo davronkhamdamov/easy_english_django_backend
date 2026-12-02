@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "easy-english",
+  "version": "0.1.0",
+  "description": "Practice Easy English backend lessons and save observed vocabulary and grammar usage.",
+  "author": {"name": "Easy English"},
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Easy English",
+        "shortDescription": "Practice and track English",
+        "longDescription": "Practice vocabulary and grammar from your Easy English account. Save observed correct usage, mistakes, and learning assessments after each session.",
+        "developerName": "Easy English",
+        "category": "Education & Research",
+        "capabilities": [],
+        "defaultPrompt": "Help me practice English using my Easy English lessons.",
+        "logo": "./assets/icon.svg"
+      }
+    }
+  }
+}

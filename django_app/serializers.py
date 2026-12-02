@@ -16,6 +16,7 @@ from django_app.features.vocabulary.serializers import (
     VocabularyKnowledgeGraphDetailSerializer,
 )
 from django_app.features.grammar.serializers import (
+    GrammarLessonCategorySerializer,
     GrammarMistakeHistorySerializer,
     GrammarTopicSerializer,
     GrammarExerciseSubmissionSerializer,
@@ -112,6 +113,7 @@ __all__ = [
     'VocabularyKnowledgeGraphDetailSerializer',
     'GrammarMistakeHistorySerializer',
     'GrammarTopicSerializer',
+    'GrammarLessonCategorySerializer',
     'GrammarExerciseSubmissionSerializer',
     'GrammarMistakeLogSerializer',
     'TestResultSerializer',
