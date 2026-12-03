@@ -5,7 +5,6 @@ from rest_framework import viewsets, permissions, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.decorators import action
-
 from .content_store import PracticeContentStore
 
 from .models import PracticeAttempt
@@ -419,7 +418,6 @@ class PracticeContentView(APIView):
         module = request.query_params.get('module')
         difficulty = request.query_params.get('difficulty')
         search = request.query_params.get('search')
-
         items = PracticeContentStore.list_items(module=module, difficulty=difficulty, search=search)
         return Response({
             "items": items,
