@@ -33,6 +33,7 @@ from django_app.features.curriculum.models import (
 )
 from django_app.features.practice.models import (
     PracticeAttempt,
+    PracticeContent,
 )
 from django_app.features.practice.services import (
     PracticeAttemptService,

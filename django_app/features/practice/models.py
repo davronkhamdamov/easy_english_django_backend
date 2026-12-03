@@ -3,6 +3,39 @@ from django.db import models
 from django_app.features.identity.models import User
 
 
+class PracticeContent(models.Model):
+    """Published, server-managed learning content.
+
+    Module-specific fields live in ``payload`` so new exercise types can be
+    published without a mobile release. The mobile API receives a flattened
+    representation through ``as_payload``.
+    """
+    id = models.CharField(max_length=100, primary_key=True)
+    module = models.CharField(max_length=50, db_index=True)
+    title = models.CharField(max_length=255)
+    difficulty = models.CharField(max_length=50, blank=True, default='')
+    payload = models.JSONField(default=dict)
+    is_published = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        app_label = 'django_app'
+        ordering = ['module', 'title', 'id']
+
+    def as_payload(self):
+        return {
+            **(self.payload or {}),
+            'id': self.id,
+            'module': self.module,
+            'title': self.title,
+            'difficulty': self.difficulty,
+        }
+
+    def __str__(self):
+        return f'{self.module}: {self.title}'
+
+
 class PracticeAttempt(models.Model):
     """
     Unified practice attempt ledger across all learning modules.

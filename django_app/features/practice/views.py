@@ -1,13 +1,13 @@
 import datetime
+import uuid
 from django.db.models import Avg, Sum
 from django.utils import timezone
 from rest_framework import viewsets, permissions, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.decorators import action
-from .content_store import PracticeContentStore
-
-from .models import PracticeAttempt
+from django_app.shared.permissions import HasGatewayRole
+from .models import PracticeAttempt, PracticeContent
 from .services import PracticeAttemptService
 from .serializers import (
     PracticeAttemptSerializer, PracticeAttemptLogInputSerializer,
@@ -412,22 +412,44 @@ class PracticeContentView(APIView):
     GET /api/v1/practice/content -> list items with filters (module, difficulty, search)
     POST /api/v1/practice/content -> create a new practice content prompt
     """
-    permission_classes = [permissions.AllowAny]
+    def get_permissions(self):
+        return [permissions.AllowAny()] if self.request.method == 'GET' else [HasGatewayRole(required_role='admin')]
 
     def get(self, request):
         module = request.query_params.get('module')
         difficulty = request.query_params.get('difficulty')
         search = request.query_params.get('search')
-        items = PracticeContentStore.list_items(module=module, difficulty=difficulty, search=search)
+        items = PracticeContent.objects.filter(is_published=True)
+        if module and module.lower() != 'all':
+            items = items.filter(module__iexact=module)
+        if difficulty and difficulty.lower() != 'all':
+            items = items.filter(difficulty__iexact=difficulty)
+        if search:
+            items = items.filter(title__icontains=search)
+        payload = [item.as_payload() for item in items]
         return Response({
-            "items": items,
-            "count": len(items)
+            "items": payload,
+            "count": len(payload)
         }, status=status.HTTP_200_OK)
 
     def post(self, request):
-        data = request.data
-        item = PracticeContentStore.create_item(data)
-        return Response(item, status=status.HTTP_201_CREATED)
+        data = request.data.copy()
+        module = str(data.pop('module', '')).strip().lower()
+        title = str(data.pop('title', '')).strip()
+        if not module or not title:
+            raise ValidationError({'detail': 'module and title are required.'})
+        item_id = str(data.pop('id', '')).strip() or f'prc_{module}_{uuid.uuid4().hex[:12]}'
+        difficulty = str(data.pop('difficulty', '')).strip()
+        published = data.pop('is_published', data.pop('isPublished', False))
+        item = PracticeContent.objects.create(
+            id=item_id,
+            module=module,
+            title=title,
+            difficulty=difficulty,
+            payload=dict(data),
+            is_published=bool(published),
+        )
+        return Response(item.as_payload(), status=status.HTTP_201_CREATED)
 
 
 class PracticeContentDetailView(APIView):
@@ -436,17 +458,18 @@ class PracticeContentDetailView(APIView):
     GET /api/v1/practice/content/<id> -> retrieve details
     DELETE /api/v1/practice/content/<id> -> delete prompt
     """
-    permission_classes = [permissions.AllowAny]
+    def get_permissions(self):
+        return [permissions.AllowAny()] if self.request.method == 'GET' else [HasGatewayRole(required_role='admin')]
 
     def get(self, request, item_id):
-        item = PracticeContentStore.get_item(item_id)
-        if not item:
+        item = PracticeContent.objects.filter(id=item_id, is_published=True).first()
+        if item is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(item, status=status.HTTP_200_OK)
+        return Response(item.as_payload(), status=status.HTTP_200_OK)
 
     def delete(self, request, item_id):
-        success = PracticeContentStore.delete_item(item_id)
-        if not success:
+        deleted, _ = PracticeContent.objects.filter(id=item_id).delete()
+        if not deleted:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response({"status": "deleted", "id": item_id}, status=status.HTTP_200_OK)
 

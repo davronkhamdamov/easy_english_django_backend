@@ -2,7 +2,7 @@ from datetime import timedelta
 from django.utils import timezone
 from django.db import transaction
 from django_app.features.identity.models import StudentProfile
-from django_app.features.practice.models import PracticeAttempt
+from django_app.features.practice.models import PracticeAttempt, PracticeContent
 from .models import DailyQuestRecord, UserStreak, DailyQuestSchedule
 
 
@@ -171,15 +171,16 @@ class DailyQuestService:
         from django_app.features.assessment.views import MockExamViewSet
         from django_app.features.assessment.models import MockExamPaperModel
         from django_app.features.assessment.serializers import MockExamPaperSerializer
-        from django_app.features.practice.content_store import PracticeContentStore
         info = cls.get_scheduled_or_default_quest(today)
         skill = info['quest_type']
         item = None
         if info['questions']:
             item = info
         elif info['target_id']:
-            item = next((item for item in PracticeContentStore.list_items()
-                         if str(item.get('id')) == info['target_id']), None)
+            content = PracticeContent.objects.filter(
+                id=info['target_id'], is_published=True,
+            ).first()
+            item = content.as_payload() if content else None
         if item is not None:
             if item.get('module', skill) != skill:
                 return None

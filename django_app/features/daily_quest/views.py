@@ -10,7 +10,7 @@ from drf_yasg.utils import swagger_auto_schema
 from .services import DailyQuestService
 from .serializers import DailyQuestResponseSerializer
 from .models import DailyQuestRecord, DailyQuestSchedule, UserStreak
-from django_app.features.practice.content_store import PracticeContentStore
+from django_app.features.practice.models import PracticeContent
 
 
 class DailyQuestViewSet(viewsets.ViewSet):
@@ -275,18 +275,17 @@ class DailyQuestViewSet(viewsets.ViewSet):
         save_to_library = data.get('save_to_library', False)
         if save_to_library and not target_id:
             try:
-                new_item = PracticeContentStore.create_item({
-                    'title': title,
-                    'module': quest_type,
-                    'difficulty': difficulty,
-                    'question_prompt': subtitle,
-                    'passage_text': passage_text,
-                    'audio_url': audio_url,
-                    'transcript': transcript,
-                    'questions': questions,
-                    'duration_mins': duration_mins,
-                })
-                target_id = new_item.get('id', '')
+                new_item = PracticeContent.objects.create(
+                    id=f'quest_{target_date.isoformat()}_{quest_type}',
+                    title=title,
+                    module=quest_type,
+                    difficulty=difficulty,
+                    is_published=True,
+                    payload={'question_prompt': subtitle, 'passage_text': passage_text,
+                             'audio_url': audio_url, 'transcript': transcript,
+                             'questions': questions, 'duration_mins': duration_mins},
+                )
+                target_id = new_item.id
             except Exception:
                 pass
 

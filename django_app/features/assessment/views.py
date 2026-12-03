@@ -18,7 +18,7 @@ from .serializers import (
 )
 from .services import AssessmentService
 from django_app.features.identity.models import StudentProfile
-from django_app.features.practice.content_store import PracticeContentStore
+from django_app.features.practice.models import PracticeContent
 from django_app.shared.utils import (
     academic_reading_raw_to_band,
     general_reading_raw_to_band,
@@ -198,7 +198,7 @@ class MockExamViewSet(viewsets.ModelViewSet):
 
     @staticmethod
     def _practice_papers(exam_type='academic', module=None):
-        items = PracticeContentStore.list_items()
+        items = [item.as_payload() for item in PracticeContent.objects.filter(is_published=True)]
         grouped = {}
         supported_modules = {'reading', 'listening', 'writing', 'speaking'}
         for item in items:
