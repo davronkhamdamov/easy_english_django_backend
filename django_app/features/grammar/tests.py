@@ -51,10 +51,9 @@ class GrammarFeatureTests(TestCase):
     def test_get_grammar_topics(self):
         response = self.client.get('/api/v1/grammar/topics/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        results = response.data.get('results', response.data)
-        self.assertTrue(len(results) >= 1)
-        item = results[0]
-        self.assertEqual(item['id'], 'g_articles_test')
+        results = {topic['id']: topic for topic in response.data.get('results', response.data)}
+        self.assertIn(self.topic.id, results)
+        item = results[self.topic.id]
         self.assertIn('markdown_content', item)
         self.assertIn('rules', item)
         self.assertIn('exercises', item)
@@ -65,10 +64,9 @@ class GrammarFeatureTests(TestCase):
         response = self.client.get('/api/v1/grammar/topics/articles/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['status'], 'success')
-        articles = response.data['articles']
-        self.assertTrue(len(articles) >= 1)
-        art = articles[0]
-        self.assertEqual(art['id'], 'g_articles_test')
+        articles = {article['id']: article for article in response.data['articles']}
+        self.assertIn(self.topic.id, articles)
+        art = articles[self.topic.id]
         self.assertIn('markdown_content', art)
         self.assertTrue(art['markdown_content'].startswith('# 📚'))
         self.assertTrue(len(art['quiz_questions']) == 1)
@@ -151,4 +149,37 @@ class GrammarFeatureTests(TestCase):
         # Delete
         del_resp = self.client.delete(f'/api/v1/grammar/topics/{new_id}/')
         self.assertEqual(del_resp.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_seeded_vocabulary_lessons_are_available_to_learners(self):
+        categories = self.client.get('/api/v1/grammar/categories/?paginate=false')
+        self.assertIn('vocabulary', [category['id'] for category in categories.data])
+
+        response = self.client.get('/api/v1/grammar/topics/?type=vocabulary&paginate=false')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([lesson['cefr_level'] for lesson in response.data], ['A1', 'A2', 'B1', 'B2', 'C1'])
+        self.assertIn('### close /kləʊz/', response.data[0]['markdown_content'])
+        self.assertIn('### catch /kætʃ/', response.data[1]['markdown_content'])
+        for lesson in response.data:
+            with self.subTest(lesson=lesson['id']):
+                self.assertEqual(lesson['type'], 'vocabulary')
+                self.assertEqual(lesson['exercises'], [])
+                self.assertEqual(lesson['markdown_content'].count('### '), 6)
+
+    def test_authored_vocabulary_lesson_appears_in_vocabulary_catalog(self):
+        topics_url = '/api/v1/grammar/topics/'
+        response = self.client.post(topics_url, {
+            'title': 'Study Habits Vocabulary',
+            'type': 'vocabulary',
+            'cefr_level': 'B1',
+            'markdown_content': '### revise\nStudy a subject again. *I revise after dinner.*',
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        lesson_id = response.data['id']
+        lesson = self.client.get(f'{topics_url}{lesson_id}/?view=lesson')
+        self.assertIn('### revise', lesson.data['markdown_content'])
+
+        vocabulary = self.client.get(f'{topics_url}?type=vocabulary&paginate=false')
+        self.assertIn(lesson_id, [item['id'] for item in vocabulary.data])
+        grammar = self.client.get(f'{topics_url}?type=grammar&paginate=false')
+        self.assertNotIn(lesson_id, [item['id'] for item in grammar.data])
 

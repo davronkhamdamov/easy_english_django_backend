@@ -4,6 +4,61 @@ from django.utils import timezone
 from django_app.features.identity.models import User
 
 
+class VocabularyTestCategory(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    title = models.CharField(max_length=120)
+    description = models.CharField(max_length=500, blank=True)
+    is_published = models.BooleanField(default=False)
+    lesson = models.ForeignKey(
+        'django_app.GrammarTopicModel',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        limit_choices_to={'type': 'vocabulary'},
+    )
+
+    class Meta:
+        ordering = ['title', 'id']
+
+    def __str__(self):
+        return self.title
+
+
+class VocabularyTestWord(models.Model):
+    CEFR_LEVELS = [(level, level) for level in ('A1', 'A2', 'B1', 'B2', 'C1', 'C2')]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    category = models.ForeignKey(VocabularyTestCategory, related_name='words', on_delete=models.CASCADE)
+    word = models.CharField(max_length=100)
+    phonetic = models.CharField(max_length=100, blank=True)
+    part_of_speech = models.CharField(max_length=40)
+    cefr_level = models.CharField(max_length=2, choices=CEFR_LEVELS, default='B2')
+    context_sentence = models.CharField(max_length=1000)
+    highlighted_word = models.CharField(max_length=100, blank=True)
+    options = models.JSONField()
+    correct_option_index = models.PositiveSmallIntegerField()
+    explanation = models.CharField(max_length=1000)
+
+    class Meta:
+        ordering = ['word', 'id']
+
+    def __str__(self):
+        return self.word
+
+
+class VocabularyContextAnswer(models.Model):
+    """A distinct context question the learner answered correctly."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    # Keep earned credit when a question is retired from the catalog.
+    question_id = models.UUIDField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['user', 'question_id'], name='unique_vocab_context_answer'),
+        ]
+
+
 class WordBankItem(models.Model):
     """
     Comprehensive Word Bank vocabulary item.

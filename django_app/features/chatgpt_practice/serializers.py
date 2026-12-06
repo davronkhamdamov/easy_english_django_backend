@@ -28,6 +28,28 @@ class SessionCreateSerializer(StrictSerializer):
         return data
 
 
+class RestSessionCreateSerializer(SessionCreateSerializer):
+    delivery = serializers.ChoiceField(choices=['manual', 'plugin'], default='manual')
+
+
+class SentenceSessionCreateSerializer(StrictSerializer):
+    word_id = serializers.UUIDField(required=False)
+    selected_words = serializers.ListField(
+        child=serializers.CharField(max_length=100), required=False, allow_empty=False, max_length=100,
+    )
+
+    def validate(self, data):
+        if len(data) != 1:
+            raise serializers.ValidationError('Send either word_id or selected_words.')
+        if 'selected_words' in data:
+            words = {}
+            for value in data['selected_words']:
+                label = ' '.join(value.split())
+                words.setdefault(label.lower(), label)
+            data['selected_words'] = list(words.values())
+        return data
+
+
 class UsageSerializer(StrictSerializer):
     original_text = serializers.CharField(max_length=5000)
     is_correct = serializers.BooleanField()

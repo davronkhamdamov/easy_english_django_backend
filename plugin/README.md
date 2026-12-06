@@ -3,14 +3,21 @@
 Source for a remote ChatGPT plugin backed by the existing Django database.
 Intended endpoint: https://mcp.easy-english.uz/mcp.
 
-**Status:** tool actions, OAuth resource-server adapter, skill, and manifest are
-implemented. DNS/TLS, an OAuth authorization server, dependency installation,
-live MCP discovery, and ChatGPT installation must be completed before use.
+**Status:** tool actions, backend OAuth account linking, skill, and manifest are
+implemented. DNS/TLS, dependency installation, live MCP discovery, and ChatGPT
+installation must be completed before use.
 This directory is not yet an installable archive: mcp.json.template becomes the
 package's mcp.json only after authenticated discovery is verified. No server or
 plugin has been published by generating these files.
 
 ## Tools
+
+From a backend-backed Grammar Masterclass lesson, **Practice Exercises** creates an
+authenticated session for that one lesson and opens ChatGPT with a short prompt.
+Connect the Easy English plugin to the same learner account, select it with
+`@Easy English` in ChatGPT on the web, and send the prompt. If the prompt is missing,
+use **Copy ChatGPT prompt** below the lesson button and paste it into the conversation.
+Say **finish** to save the report, and approve the write if ChatGPT asks.
 
 - find_practice_content: searches vocabulary/grammar titles and returns backend IDs.
 - start_practice: creates a session and returns backend lesson content and a tutor prompt.
@@ -18,7 +25,7 @@ plugin has been published by generating these files.
 - submit_practice_report: saves one final report including usage, mistakes, and status.
 
 Reports reuse the REST validators, atomic persistence, and duplicate protection.
-No new database migration is required beyond 0014_chatgpt_practice.
+Apply Django migrations for both practice sessions and OAuth grants.
 Saving is at the end of practice, not continuous turn-by-turn logging.
 
 ## Server setup
@@ -39,34 +46,26 @@ The default loopback bind assumes a reverse proxy on the same host; in container
 set EASY_ENGLISH_MCP_HOST=0.0.0.0 and expose it only to that reverse proxy.
 
 Use the same database as the REST backend. Do not enable USE_SQLITE in production.
-The service fails startup without configured OAuth URLs. No anonymous write mode
-or shared user token is provided.
+The MCP resource server requires the issuer and JWKS URLs in plugin/.env.example.
 
-## OAuth account linking (required)
+## OAuth account linking
 
-This code is the OAuth **resource server**, not a login/authorization server.
-Configure an OAuth provider that supports authorization code + PKCE S256, discovery,
-refresh tokens, and the client registration method accepted by the ChatGPT
-connection (provided client registration, CIMD, or DCR as supported by the provider).
+The Easy English API serves OAuth discovery at
+`/.well-known/oauth-authorization-server` and the authorization, token, and JWKS
+endpoints under `/api/v1/chatgpt-practice/oauth/`. Route both paths through the
+existing HTTPS API gateway. Route the separate MCP hostname to port 8002.
 
-Configure access tokens with:
-- RS256 signature and public keys at the configured JWKS URL;
-- issuer exactly matching EASY_ENGLISH_OAUTH_ISSUER;
-- audience https://mcp.easy-english.uz/mcp;
-- exp, iat, sub claims;
-- space-separated scope containing practice:read and practice:write;
-- easy_english_user_id claim containing the existing Django User UUID.
+The root `run_local.sh` sets the issuer and JWKS URLs, generates an RSA signing
+key, and shares a per-run gateway secret with Go and Django. If you deploy the
+processes separately, set a persistent RSA private key file on Django, share
+the same OAuth gateway secret between Go and Django, and set the issuer,
+JWKS URL, and MCP URL on Django and MCP.
 
-The identity mapping must be assigned by trusted server-side account linking after
-authenticating the existing Easy English account. Never let a user edit this claim
-or map by an unverified email. Unknown/inactive accounts are rejected.
-Existing Go gateway tokens and Google/Firebase login tokens are not accepted as
-MCP access tokens. Do not configure their audience as a shortcut.
-
-ChatGPT connection setup supplies its actual redirect URI/client registration
-requirements; use those exact values in your provider. No fake callback URL or
-client ID is embedded in the plugin. Configure the client options in the template
-once the provider's supported registration mode is known.
+When adding the server in ChatGPT, use OAuth with the advertised ChatGPT
+Client ID Metadata Document (CIMD). Start the connection, copy the one-time
+code, and choose **Link ChatGPT** under **Practice Exercises** in the
+signed-in mobile app. Approve the code and choose **Continue** in the
+authorization page to complete linking.
 
 ## Verification and packaging
 

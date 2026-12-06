@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from uuid import UUID
 
 import jwt
@@ -6,6 +7,8 @@ from django.db import close_old_connections
 from mcp.server.auth.provider import AccessToken
 
 from .actions import resolve_user
+
+logger = logging.getLogger(__name__)
 
 
 class PracticeAccessToken(AccessToken):
@@ -16,7 +19,7 @@ class OAuthTokenVerifier:
     def __init__(self, config):
         self.config = config
         # Configured issuer's JWKS only; never follow token-supplied jku/x5u URLs.
-        self.jwks = jwt.PyJWKClient(config.jwks_url, timeout=5)
+        self.jwks = jwt.PyJWKClient(config.jwks_fetch_url or config.jwks_url, timeout=5)
 
     def verify_sync(self, token):
         close_old_connections()
@@ -37,7 +40,8 @@ class OAuthTokenVerifier:
                 scopes=scope.split(), expires_at=claims['exp'], resource=self.config.public_url,
                 user_id=user_id,
             )
-        except (jwt.PyJWTError, ValueError, KeyError, TypeError):
+        except (jwt.PyJWTError, ValueError, KeyError, TypeError) as error:
+            logger.warning('ChatGPT MCP: bearer token rejected (%s)', type(error).__name__)
             return None
         finally:
             close_old_connections()

@@ -14,6 +14,7 @@ from .serializers import (
     VocabularyEdgeSerializer
 )
 from django_app.features.analytics.services import AnalyticsService
+from django_app.features.chatgpt_practice.services import vocabulary_histories
 from django_app.features.reading.models import ReadingLessonModel
 from django_app.features.reading.serializers import ReadingLessonSerializer
 from django_app.features.listening.models import PodcastLessonModel
@@ -149,7 +150,11 @@ class WordBankViewSet(viewsets.ModelViewSet):
         Returns cards due for SM-2 Spaced Repetition review.
         """
         items = self.get_queryset().filter(personal_next_review_at__lte=timezone.now())
-        return Response(self.get_serializer(items, many=True).data)
+        cards = self.get_serializer(items, many=True).data
+        histories = vocabulary_histories(request.user, items)
+        for card in cards:
+            card['sentence_history'] = histories[str(card['id'])]
+        return Response(cards)
 
     @action(detail=True, methods=['post'])
     @transaction.atomic

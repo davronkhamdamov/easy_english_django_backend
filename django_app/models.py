@@ -6,12 +6,16 @@ All domain models are owned by their respective feature packages in `django_app/
 from django_app.features.identity.models import (
     User,
     StudentProfile,
+    TelegramMembershipLink,
 )
 from django_app.features.vocabulary.models import (
     WordBankItem,
     VocabularyMastery,
     VocabularyKnowledgeNode,
     VocabularyEdge,
+    VocabularyContextAnswer,
+    VocabularyTestCategory,
+    VocabularyTestWord,
 )
 from django_app.features.grammar.models import (
     GrammarLessonCategoryModel,
@@ -85,6 +89,9 @@ __all__ = [
     'VocabularyMastery',
     'VocabularyKnowledgeNode',
     'VocabularyEdge',
+    'VocabularyContextAnswer',
+    'VocabularyTestCategory',
+    'VocabularyTestWord',
     'GrammarTopicModel',
     'GrammarLessonCategoryModel',
     'UserGrammarTopicProgress',
@@ -114,5 +121,5 @@ __all__ = [
     'AnalyticsDailySummary',
 ]
 
-from django_app.features.chatgpt_practice.models import ChatGPTPracticeSession, ChatGPTLearningState
-__all__ += ['ChatGPTPracticeSession', 'ChatGPTLearningState']
+from django_app.features.chatgpt_practice.models import ChatGPTOAuthGrant, ChatGPTPracticeSession, ChatGPTLearningState
+__all__ += ['ChatGPTOAuthGrant', 'ChatGPTPracticeSession', 'ChatGPTLearningState']

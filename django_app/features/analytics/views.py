@@ -11,6 +11,7 @@ from django.utils import timezone
 from .models import LearningActivity, LearningEvent, AnalyticsDailySummary
 from .serializers import LearningEventSerializer, AnalyticsDailySummarySerializer
 from .services import AnalyticsService
+from .skill_progress import RecordedSkillBandSerializer, record_skill_band, skill_progress_for
 from django_app.shared.events.bus import EventBus
 from django_app.features.identity.models import StudentProfile
 from django_app.features.assessment.models import MockExamResultModel
@@ -75,6 +76,13 @@ class EventAnalyticsViewSet(viewsets.ViewSet):
 
 class DashboardAnalyticsViewSet(viewsets.ViewSet):
     permission_classes = [permissions.IsAuthenticated]
+
+    @action(detail=False, methods=['post'], url_path='skill-band')
+    def skill_band(self, request):
+        serializer = RecordedSkillBandSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        record_skill_band(request.user, **serializer.validated_data)
+        return Response(skill_progress_for(request.user), status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['get'])
     def overview(self, request):
@@ -169,6 +177,7 @@ class DashboardAnalyticsViewSet(viewsets.ViewSet):
             'mastered_grammar_count': grammar_count,
             'learning_time_week_seconds': weekly_time,
             'activity_year': today.year,
+            'skill_progress': skill_progress_for(user),
             'daily_activity': [
                 {'date': day, **values} for day, values in sorted(activity_by_day.items())
             ],

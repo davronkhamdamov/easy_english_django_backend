@@ -41,11 +41,15 @@ class GrammarTopicSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('Choose an existing lesson category.')
         return value
 
+    mastery_percentage = serializers.FloatField(read_only=True)
+    status = serializers.CharField(read_only=True)
+
     class Meta:
         model = GrammarTopicModel
         fields = [
             'id', 'type', 'title', 'description', 'category', 'cefr_level',
             'order_index', 'prerequisite_ids', 'icon_name',
+            'mastery_percentage', 'status',
             'markdown_content', 'rules_data', 'exercises_data',
             'rules', 'exercises'
         ]
@@ -74,11 +78,21 @@ class GrammarTopicSerializer(serializers.ModelSerializer):
 class GrammarTopicSummarySerializer(serializers.ModelSerializer):
     """Small roadmap payload; lesson content is fetched from the detail route."""
 
+    mastery_percentage = serializers.FloatField(read_only=True)
+    status = serializers.CharField(read_only=True)
+
+    chatgpt_progress = serializers.SerializerMethodField()
+
+    def get_chatgpt_progress(self, obj):
+        progress = self.context.get('chatgpt_progress')
+        return progress[obj.pk] if progress is not None else None
+
     class Meta:
         model = GrammarTopicModel
         fields = [
             'id', 'type', 'title', 'description', 'category', 'cefr_level',
             'order_index', 'prerequisite_ids', 'icon_name',
+            'mastery_percentage', 'status', 'chatgpt_progress',
         ]
 
 

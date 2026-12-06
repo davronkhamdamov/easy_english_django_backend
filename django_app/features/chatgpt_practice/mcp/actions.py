@@ -9,10 +9,13 @@ from rest_framework.exceptions import ValidationError
 
 from django_app.features.identity.models import User
 from django_app.features.grammar.models import GrammarTopicModel
+from django_app.features.sentence_builder.serializers import FreeSentenceSerializer
+from django_app.features.sentence_builder.services import check_free_sentence, select_sentence_word
+from django_app.shared.ai.exceptions import AIEngineError
 from django_app.features.vocabulary.models import WordBankItem
 from ..models import ChatGPTPracticeSession
 from ..serializers import ReportSerializer, SessionCreateSerializer
-from ..services import create_session, import_report
+from ..services import create_sentence_session, create_session, grammar_progress, import_report
 
 
 def resolve_user(user_id):
@@ -57,6 +60,23 @@ def run_action(user_id, name, arguments):
             serializer = SessionCreateSerializer(data=arguments)
             serializer.is_valid(raise_exception=True)
             return snapshot(create_session(user, serializer.validated_data, delivery='plugin'))
+        if name == 'start_sentence_builder':
+            word = select_sentence_word(word_id=arguments.get('word_id'))
+            if word is None:
+                raise ValueError('No matching Sentence Builder target word found.')
+            return snapshot(create_sentence_session(user, word))
+        if name == 'check_free_sentence':
+            serializer = FreeSentenceSerializer(data=arguments)
+            serializer.is_valid(raise_exception=True)
+            try:
+                return check_free_sentence(serializer.validated_data['sentence'])
+            except AIEngineError:
+                raise ValueError('Sentence checking is temporarily unavailable.') from None
+        if name == 'get_grammar_progress':
+            topic = GrammarTopicModel.objects.filter(pk=arguments['grammar_id']).first()
+            if topic is None:
+                raise ValueError('Grammar topic not found. Use find_practice_content to find its ID.')
+            return grammar_progress(user, topic, arguments['offset'], arguments['limit'])
         if name in ('get_practice_session', 'submit_practice_report'):
             try:
                 session_id = UUID(str(arguments['session_id']))
@@ -73,7 +93,16 @@ def run_action(user_id, name, arguments):
             session, result = import_report(user, session_id, report)
             if result == 'conflict':
                 raise ValueError('This session already has a different report. Start a new practice session.')
-            return {'result': result, **snapshot(session)}
+            return {
+                'result': result,
+                'saved': True,
+                'message': (
+                    'Practice report was already saved in Easy English.'
+                    if result == 'duplicate'
+                    else 'Practice report saved in Easy English.'
+                ),
+                **snapshot(session),
+            }
         raise ValueError('Unknown practice tool.')
     except ValidationError as exc:
         raise ValueError(json.dumps(exc.detail)) from None

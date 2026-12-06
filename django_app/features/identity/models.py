@@ -38,3 +38,14 @@ class StudentProfile(models.Model):
 
     def __str__(self):
         return f"Profile for {self.user.username}"
+
+
+class TelegramMembershipLink(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE)
+    telegram_user_id = models.PositiveBigIntegerField(null=True, unique=True)
+    challenge = models.CharField(max_length=32, null=True, unique=True)
+    challenge_expires_at = models.DateTimeField(null=True)
+    last_left_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        app_label = 'django_app'

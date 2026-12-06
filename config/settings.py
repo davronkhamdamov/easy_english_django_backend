@@ -2,6 +2,8 @@ import os
 import sys
 from pathlib import Path
 
+from dotenv import dotenv_values
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 SECRET_KEY = os.environ.get('SECRET_KEY', 'django-insecure-easy-ielts-refactored-key-2026')
@@ -9,6 +11,8 @@ SECRET_KEY = os.environ.get('SECRET_KEY', 'django-insecure-easy-ielts-refactored
 DEBUG = os.environ.get('DEBUG', 'True').lower() in ('true', '1', 'yes')
 
 ALLOWED_HOSTS = ['*']
+CHATGPT_OAUTH_ISSUER = os.environ.get('EASY_ENGLISH_OAUTH_ISSUER', '')
+CSRF_TRUSTED_ORIGINS = [CHATGPT_OAUTH_ISSUER.rstrip('/')] if CHATGPT_OAUTH_ISSUER else []
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -174,3 +178,19 @@ if 'test' in sys.argv or os.environ.get('CELERY_TASK_ALWAYS_EAGER', 'False').low
     CELERY_TASK_EAGER_PROPAGATES = True
 
 
+
+# Process environment takes precedence over local Telegram configuration.
+_telegram_env = dotenv_values(BASE_DIR / '.env')
+TELEGRAM_MEMBERSHIP_REQUIRED = os.environ.get(
+    'TELEGRAM_MEMBERSHIP_REQUIRED', _telegram_env.get('TELEGRAM_MEMBERSHIP_REQUIRED') or '',
+).lower() in ('true', '1')
+TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', _telegram_env.get('TELEGRAM_BOT_TOKEN') or '')
+TELEGRAM_BOT_USERNAME = os.environ.get(
+    'TELEGRAM_BOT_USERNAME', _telegram_env.get('TELEGRAM_BOT_USERNAME') or '',
+).lstrip('@')
+TELEGRAM_WEBHOOK_SECRET = os.environ.get(
+    'TELEGRAM_WEBHOOK_SECRET', _telegram_env.get('TELEGRAM_WEBHOOK_SECRET') or '',
+)
+TELEGRAM_UPDATE_MODE = os.environ.get(
+    'TELEGRAM_UPDATE_MODE', _telegram_env.get('TELEGRAM_UPDATE_MODE') or 'webhook',
+)

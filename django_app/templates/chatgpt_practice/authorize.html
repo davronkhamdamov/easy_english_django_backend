@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect Easy English to ChatGPT</title>
+  <style>
+    body { font: 1rem/1.5 system-ui, sans-serif; margin: 3rem auto; max-width: 36rem; padding: 0 1rem; }
+    input, button { font: inherit; padding: .6rem; margin: .25rem 0; }
+    input { max-width: 100%; }
+    .open-app { display: inline-block; border-radius: .5rem; background: #222; color: #fff; padding: .6rem 1rem; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Connect Easy English to ChatGPT</h1>
+    <p>ChatGPT can read your practice lessons and sessions{% if can_write %} and save your practice reports{% endif %}.</p>
+    <p>Open Easy English and approve the connection. Then return here and choose <strong>Continue</strong>.</p>
+    <p><a class="open-app" href="easyenglish://link/chatgpt?code={{ approval }}">Open Easy English</a></p>
+    <details>
+      <summary>Link with a code instead</summary>
+      <p>Copy this code and enter it under <strong>Profile → Link ChatGPT</strong> in Easy English.</p>
+      <label for="link-code">One-time link code</label>
+      <input id="link-code" value="{{ approval }}" size="27" readonly>
+    </details>
+    {% if pending %}<p role="status">Approval is still pending. Approve the code in Easy English and try Continue again.</p>{% endif %}
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="handle" value="{{ handle }}">
+      <input type="hidden" name="approval" value="{{ approval }}">
+      <button name="decision" value="continue">Continue</button>
+      <button name="decision" value="cancel">Cancel</button>
+    </form>
+  </main>
+</body>
+</html>

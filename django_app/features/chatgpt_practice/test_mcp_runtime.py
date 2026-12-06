@@ -77,10 +77,10 @@ class MCPTransportTests(SimpleTestCase):
         from django_app.features.chatgpt_practice.mcp.auth import OAuthTokenVerifier, PracticeAccessToken
         from django_app.features.chatgpt_practice.mcp.config import MCPConfig
         from django_app.features.chatgpt_practice.mcp.server import build_server
-        config = MCPConfig('https://mcp.easy-english.uz/mcp', 'https://auth.example.test', 'https://auth.example.test/keys')
+        config = MCPConfig('https://mcp.easy-english.uz/mcp', 'https://api.easy-english.test/', 'https://api.easy-english.test/keys')
         server = build_server(config)
         app = server.streamable_http_app()
-        token = PracticeAccessToken(token='test', client_id='client', scopes=['practice:read'],
+        token = PracticeAccessToken(token='test', client_id='client', scopes=['practice:read', 'practice:write'],
                                     expires_at=int(time.time()) + 600, resource=config.public_url,
                                     user_id=str(uuid4()))
         headers = {'Accept': 'application/json, text/event-stream', 'Authorization': 'Bearer test'}
@@ -89,6 +89,10 @@ class MCPTransportTests(SimpleTestCase):
                 async with server.session_manager.run():
                     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                                  base_url='https://mcp.easy-english.uz') as client:
+                        metadata = await client.get('/.well-known/oauth-protected-resource/mcp')
+                        self.assertEqual(metadata.json()['authorization_servers'], [config.issuer])
+                        self.assertEqual(metadata.json()['resource'], config.public_url)
+                        self.assertEqual(metadata.json()['scopes_supported'], ['practice:read', 'practice:write'])
                         rejected = await client.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
                         self.assertEqual(rejected.status_code, 401)
                         init = await client.post('/mcp', headers=headers, json={
@@ -102,9 +106,14 @@ class MCPTransportTests(SimpleTestCase):
                                                    json={'jsonrpc': '2.0', 'id': 3, 'method': 'tools/list'})
                         tools = {tool['name']: tool for tool in listed.json()['result']['tools']}
                         self.assertEqual(set(tools), {'find_practice_content', 'start_practice',
-                                                      'get_practice_session', 'submit_practice_report'})
+                                                      'get_practice_session', 'get_grammar_progress',
+                                                      'start_sentence_builder', 'check_free_sentence',
+                                                      'submit_practice_report'})
+                        self.assertTrue(tools['get_grammar_progress']['annotations']['readOnlyHint'])
                         self.assertTrue(tools['find_practice_content']['annotations']['readOnlyHint'])
                         self.assertFalse(tools['submit_practice_report']['annotations']['readOnlyHint'])
+                        self.assertIn('prompt', tools['get_practice_session']['outputSchema']['properties'])
+                        self.assertIn('saved', tools['submit_practice_report']['outputSchema']['properties'])
                         called = await client.post('/mcp', headers=headers, json={
                             'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call',
                             'params': {'name': 'find_practice_content', 'arguments': {'query': 'past'}},
@@ -112,9 +121,28 @@ class MCPTransportTests(SimpleTestCase):
                         self.assertFalse(called.json()['result'].get('isError', False))
                         action.assert_called_once()
                         action.reset_mock()
+                        session_id = str(uuid4())
+                        report = {'schema_version': 1, 'session_id': session_id, 'items': []}
+                        action.return_value = {
+                            'session_id': session_id, 'schema_version': 1, 'content': [],
+                            'prompt': 'Practice prompt', 'report': report,
+                            'imported_at': '2026-12-03T23:50:14+00:00',
+                            'result': 'imported', 'saved': True, 'message': 'Practice report saved.',
+                        }
+                        submitted = await client.post('/mcp', headers=headers, json={
+                            'jsonrpc': '2.0', 'id': 6, 'method': 'tools/call',
+                            'params': {'name': 'submit_practice_report',
+                                       'arguments': {'session_id': session_id, 'report': report}},
+                        })
+                        result = submitted.json()['result']
+                        self.assertFalse(result.get('isError', False), result)
+                        self.assertIs(result['structuredContent']['saved'], True)
+                        self.assertEqual(result['structuredContent']['session_id'], session_id)
+                        action.reset_mock()
+                        token.scopes = ['practice:read']
                         denied = await client.post('/mcp', headers=headers, json={
                             'jsonrpc': '2.0', 'id': 5, 'method': 'tools/call',
                             'params': {'name': 'start_practice', 'arguments': {'grammar_ids': ['past']}},
                         })
-                        self.assertTrue(denied.json()['result']['isError'])
+                        self.assertEqual(denied.status_code, 403)
                         action.assert_not_called()

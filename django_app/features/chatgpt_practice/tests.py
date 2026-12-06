@@ -7,8 +7,10 @@ from rest_framework.test import APIClient
 
 from django_app.features.grammar.models import GrammarMistakeHistory, GrammarTopicModel, UserGrammarTopicProgress
 from django_app.features.identity.models import User
+from django_app.features.sentence_builder.models import SentenceBuilderPromptModel
 from django_app.features.vocabulary.models import VocabularyMastery, WordBankItem
 from .models import ChatGPTLearningState, ChatGPTPracticeSession
+from .mcp.actions import run_action
 
 BASE = '/api/v1/chatgpt-practice/sessions/'
 
@@ -50,6 +52,199 @@ class ChatGPTPracticeTests(TestCase):
         self.assertNotIn(self.user.email, data['prompt'])
         for payload in [{'grammar_ids': [self.topic.pk]}, {'vocabulary_ids': [str(self.word.pk)]}]:
             self.assertEqual(self.client.post(BASE, payload, format='json').status_code, 201)
+
+    def test_mobile_lesson_session_can_be_read_and_saved_by_plugin(self):
+        response = self.client.post(BASE, {
+            'grammar_ids': [self.topic.pk], 'delivery': 'plugin',
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        session_id = response.data['session_id']
+        self.assertIn(session_id, response.data['launch_prompt'])
+        self.assertIn('get_practice_session', response.data['launch_prompt'])
+
+        session = run_action(self.user.pk, 'get_practice_session', {'session_id': session_id})
+        self.assertEqual([item['content_id'] for item in session['content']], [self.topic.pk])
+        self.assertIn('submit_practice_report', session['prompt'])
+        with self.assertRaisesMessage(ValueError, 'not found'):
+            run_action(self.other.pk, 'get_practice_session', {'session_id': session_id})
+
+        report = self.report()
+        report['session_id'] = session_id
+        report['items'] = [report['items'][1]]
+        result = run_action(self.user.pk, 'submit_practice_report', {
+            'session_id': session_id, 'report': report,
+        })
+        self.assertEqual(result['result'], 'imported')
+        self.assertEqual(self.client.get(BASE + session_id + '/').data['report'], report)
+
+    def test_sentence_builder_loads_real_prompts_and_saves_the_selected_word(self):
+        prompt_url = '/api/v1/sentence-builder/prompt/'
+        first = self.client.get(prompt_url)
+        self.assertEqual(first.data['target_word'], self.word.word)
+        self.assertFalse(SentenceBuilderPromptModel.objects.exists())
+        other_word = WordBankItem.objects.create(word='develop')
+        next_prompt = self.client.get(prompt_url, {'after_word_id': first.data['word_id']})
+        self.assertEqual(next_prompt.data['word_id'], str(other_word.pk))
+        SentenceBuilderPromptModel.objects.create(
+            id='arrive-passive', word_item=self.word, prompt_instructions='Use a relative clause.',
+        )
+        self.assertEqual(self.client.get(prompt_url).data['prompt_instructions'], 'Use a relative clause.')
+        self.assertEqual(self.client.get(prompt_url, {'after_word_id': 'bad'}).status_code, 400)
+
+        response = self.client.post('/api/v1/chatgpt-practice/sentence-builder/sessions/', {
+            'word_id': str(self.word.pk),
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        session_id = response.data['session_id']
+        self.assertIn(session_id, response.data['launch_prompt'])
+        session = run_action(self.user.pk, 'get_practice_session', {'session_id': session_id})
+        self.assertIn('Use a relative clause.', session['prompt'])
+        self.assertIn('submit_practice_report', session['prompt'])
+        with self.assertRaisesMessage(ValueError, 'not found'):
+            run_action(self.other.pk, 'get_practice_session', {'session_id': session_id})
+
+        report = self.report()
+        report['session_id'] = session_id
+        arguments = {'session_id': session_id, 'report': report}
+        with self.assertRaisesMessage(ValueError, 'Report only the target word'):
+            run_action(self.user.pk, 'submit_practice_report', arguments)
+        report['items'] = report['items'][:1]
+        saved = run_action(self.user.pk, 'submit_practice_report', arguments)
+        self.assertEqual(saved['result'], 'imported')
+        self.assertEqual(run_action(self.user.pk, 'submit_practice_report', arguments)['result'], 'duplicate')
+        self.assertEqual(self.client.get(BASE + session_id + '/').data['report'], saved['report'])
+
+        started = run_action(self.user.pk, 'start_sentence_builder', {'word_id': str(other_word.pk)})
+        self.assertEqual(started['content'][0]['sentence_builder']['target_word'], other_word.word)
+
+    @patch('django_app.shared.ai.client.AIEngineClient.evaluate_free_sentence')
+    def test_free_sentence_checks_grammar_and_finds_whole_word_bank_entries(self, evaluate):
+        WordBankItem.objects.create(word='early bird')
+        WordBankItem.objects.create(word='bird')
+        WordBankItem.objects.create(word='rival')
+        evaluate.return_value = {
+            'is_correct': True, 'feedback': 'Good sentence.',
+            'corrections': [], 'band_8_expressions': [],
+        }
+        sentence = 'An EARLY bird saw the arrival.'
+        path = '/api/v1/sentence-builder/free-check/'
+        response = self.client.post(path, {'sentence': sentence}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['evaluation']['feedback'], 'Good sentence.')
+        self.assertEqual([item['word'] for item in response.data['word_bank_matches']], ['early bird', 'bird'])
+        self.assertEqual(run_action(self.user.pk, 'check_free_sentence', {'sentence': sentence}), response.data)
+        self.assertEqual(self.client.post(path, {'sentence': '  '}, format='json').status_code, 400)
+        self.client.force_authenticate(user=None)
+        self.assertIn(self.client.post(path, {'sentence': sentence}, format='json').status_code, (401, 403))
+        self.assertEqual(evaluate.call_count, 2)
+
+    def test_combined_sentence_builder_session_accepts_all_selected_words(self):
+        path = '/api/v1/chatgpt-practice/sentence-builder/sessions/'
+        response = self.client.post(path, {
+            'selected_words': ['Arrive', 'on time', 'ARRIVE'],
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        session_id = response.data['session_id']
+        session = run_action(self.user.pk, 'get_practice_session', {'session_id': session_id})
+        self.assertEqual(
+            [(item['label'], item['content_id']) for item in session['content']],
+            [('arrive', str(self.word.pk)), ('on time', None)],
+        )
+        self.assertIn('evaluate each target word individually', session['prompt'])
+        report = {'schema_version': 1, 'session_id': session_id, 'items': [
+            {'kind': 'vocabulary', 'content_id': item['content_id'], 'label': item['label'],
+             'status': 'learning', 'usages': [{'original_text': 'I arrive on time.', 'is_correct': True}]}
+            for item in session['content']
+        ]}
+        result = run_action(self.user.pk, 'submit_practice_report', {'session_id': session_id, 'report': report})
+        self.assertEqual(result['result'], 'imported')
+        self.assertEqual(len(result['report']['items']), 2)
+
+        history = self.client.get(path).data
+        self.assertEqual(history['count'], 1)
+        self.assertEqual(history['results'][0]['session_id'], session_id)
+        self.assertEqual(history['results'][0]['words'], ['arrive', 'on time'])
+        self.assertEqual(history['results'][0]['items'], result['report']['items'])
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get(path).data['count'], 0)
+
+    def test_vocabulary_history_pages_saved_sentences_for_one_word_and_learner(self):
+        older = self.report()
+        older['items'][0].update(content_id=None, label='ARRIVE')
+        self.assertEqual(self.client.post(self.url, older, format='json').status_code, 200)
+
+        session = self.client.post('/api/v1/chatgpt-practice/sentence-builder/sessions/', {
+            'selected_words': ['arrive', 'on time'],
+        }, format='json')
+        self.assertEqual(session.status_code, 201, session.data)
+        session_id = session.data['session_id']
+        report = self.report()
+        report['session_id'] = session_id
+        report['items'] = [report['items'][0], {
+            'kind': 'vocabulary', 'label': 'on time', 'status': 'learning',
+            'usages': [{'original_text': 'I prefer to be on time.', 'is_correct': True}],
+        }]
+        run_action(self.user.pk, 'submit_practice_report', {'session_id': session_id, 'report': report})
+
+        path = f'/api/v1/chatgpt-practice/vocabulary/{self.word.pk}/history/'
+        first_page = self.client.get(path, {'limit': 1})
+        self.assertEqual(first_page.status_code, 200, first_page.data)
+        self.assertEqual(first_page.data['count'], 2)
+        first, = first_page.data['results']
+        self.assertEqual(first['session_id'], session_id)
+        self.assertEqual(first['words'], ['arrive'])
+        self.assertEqual([item['label'] for item in first['items']], ['arrive'])
+        self.assertEqual(first['items'][0]['usages'][0]['original_text'], 'I arrive early.')
+
+        second, = self.client.get(path, {'limit': 1, 'offset': 1}).data['results']
+        self.assertEqual(second['session_id'], self.session_id)
+        self.assertEqual([item['label'] for item in second['items']], ['ARRIVE'])
+        empty_word = WordBankItem.objects.create(word='depart')
+        for word in (self.word, empty_word):
+            VocabularyMastery.objects.get_or_create(user=self.user, word_item=word)
+        due_url = '/api/v1/wordbank/due/'
+        cards = {card['word']: card['sentence_history'] for card in self.client.get(due_url).data}
+        self.assertEqual(cards['arrive'], {'count': 2, 'results': [first, second]})
+        self.assertEqual(cards['depart'], {'count': 0, 'results': []})
+
+        VocabularyMastery.objects.create(user=self.other, word_item=self.word)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get(path).data, {'count': 0, 'results': []})
+        self.assertEqual(self.client.get(due_url).data[0]['sentence_history'], {'count': 0, 'results': []})
+
+    def test_grammar_history_is_scoped_to_the_requested_lesson_and_learner(self):
+        self.assertEqual(self.client.post(self.url, self.report(), format='json').status_code, 200)
+        path = f'/api/v1/chatgpt-practice/grammar/{self.topic.pk}/history/'
+        history = self.client.get(path).data
+        self.assertEqual(history['count'], 1)
+        self.assertEqual(history['status'], 'learning')
+        self.assertEqual(history['progress_percent'], 0)
+        self.assertEqual(history['results'][0]['session_id'], self.session_id)
+        self.assertEqual(history['results'][0]['items'], [self.report()['items'][1]])
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get(path).data['count'], 0)
+
+    def test_grammar_history_includes_older_sessions_reported_under_another_lesson(self):
+        other_topic = GrammarTopicModel.objects.create(id='there-is-are', title='There is / There are')
+        item = {
+            'kind': 'grammar', 'content_id': other_topic.pk, 'label': other_topic.title,
+            'status': 'learning',
+            'usages': [{'original_text': 'There are two books.', 'is_correct': True,
+                        'corrected_text': '', 'explanation': ''}],
+        }
+        self.assertEqual(self.client.post(self.url, {
+            'schema_version': 1, 'session_id': self.session_id, 'items': [item],
+        }, format='json').status_code, 200)
+
+        selected = self.client.get(f'/api/v1/chatgpt-practice/grammar/{self.topic.pk}/history/').data
+        self.assertEqual(selected['results'][0]['session_id'], self.session_id)
+        self.assertEqual(selected['results'][0]['items'], [])
+        self.assertEqual(selected['progress_percent'], 0)
+
+        reported = self.client.get(f'/api/v1/chatgpt-practice/grammar/{other_topic.pk}/history/').data
+        self.assertEqual(reported['results'][0]['session_id'], self.session_id)
+        self.assertEqual(reported['results'][0]['items'], [item])
+        self.assertEqual(reported['progress_percent'], 10)
 
     def test_import_evidence_status_and_mistakes_without_mastery_changes(self):
         response = self.client.post(self.url, self.report(), format='json')

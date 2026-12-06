@@ -3,6 +3,7 @@ from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.utils import timezone
 from django.db import transaction
+from django.db.models import OuterRef, Subquery
 
 from .models import GrammarLessonCategoryModel, GrammarTopicModel, UserGrammarTopicProgress, GrammarMistakeHistory
 from .serializers import (
@@ -47,6 +48,15 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
             return GrammarLessonSerializer
         return super().get_serializer_class()
 
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        if (self.action == 'list' and self.request.user.is_authenticated
+                and self.request.query_params.get('summary') == 'true'):
+            from django_app.features.chatgpt_practice.services import grammar_progress_by_topic
+
+            context['chatgpt_progress'] = grammar_progress_by_topic(self.request.user)
+        return context
+
     def get_queryset(self):
         from django.db.models import Q
         qs = GrammarTopicModel.objects.all().order_by('order_index', 'title')
@@ -65,6 +75,14 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
                 Q(title__icontains=search) |
                 Q(description__icontains=search) |
                 Q(category__icontains=search)
+            )
+        if self.action == 'list' and self.request.user.is_authenticated:
+            progress = UserGrammarTopicProgress.objects.filter(
+                user=self.request.user, topic_id=OuterRef('pk'),
+            )
+            qs = qs.annotate(
+                mastery_percentage=Subquery(progress.values('mastery_percentage')[:1]),
+                status=Subquery(progress.values('status')[:1]),
             )
         if self.action == 'list' and self.request.query_params.get('summary') == 'true':
             qs = qs.defer('markdown_content', 'rules_data', 'exercises_data')

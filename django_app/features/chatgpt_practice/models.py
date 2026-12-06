@@ -33,3 +33,21 @@ class ChatGPTLearningState(models.Model):
         constraints = [
             models.UniqueConstraint(fields=['user', 'kind', 'item_key'], name='unique_chatgpt_learning_item'),
         ]
+
+
+class ChatGPTOAuthGrant(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.CASCADE)
+    browser_hash = models.CharField(max_length=64, unique=True, null=True)
+    approval_hash = models.CharField(max_length=64, unique=True, null=True)
+    code_hash = models.CharField(max_length=64, unique=True, null=True)
+    refresh_hash = models.CharField(max_length=64, unique=True, null=True)
+    client_id = models.URLField()
+    redirect_uri = models.URLField()
+    resource = models.URLField()
+    challenge = models.CharField(max_length=43)
+    scope = models.CharField(max_length=100)
+    state = models.CharField(max_length=512)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        app_label = 'django_app'

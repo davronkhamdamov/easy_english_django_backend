@@ -80,6 +80,26 @@ class AIEngineClient:
         except json.JSONDecodeError as e:
             raise AIEngineInvalidResponse(f"Invalid JSON response from AI Engine (req_id={req_id}): {e}")
 
+    def evaluate_free_sentence(self, sentence: str) -> dict:
+        result = self._make_request(
+            '/api/v1/ai/evaluate-sentence-builder',
+            {'user_sentence': sentence, 'free_writing': True},
+            timeout=self.timeouts['writing'],
+        )
+        if (
+            not isinstance(result, dict)
+            or type(result.get('is_correct')) is not bool
+            or not isinstance(result.get('feedback'), str)
+            or not result['feedback'].strip()
+            or any(
+                not isinstance(result.get(key), list)
+                or not all(isinstance(item, str) for item in result[key])
+                for key in ('corrections', 'band_8_expressions')
+            )
+        ):
+            raise AIEngineInvalidResponse('Invalid free sentence evaluation.')
+        return {key: result[key] for key in ('is_correct', 'feedback', 'corrections', 'band_8_expressions')}
+
     def evaluate_writing(self, user_id: str, text: str, task_type: str = "task_2", target_band: float = 7.0, request_id: str = None) -> WritingEvaluationResult:
         req_id = request_id or str(uuid.uuid4())
         payload = {
