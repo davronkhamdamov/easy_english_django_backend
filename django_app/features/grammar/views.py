@@ -1,3 +1,4 @@
+from django_app.shared.permissions import GatewayAdminOrReadOnly
 from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
@@ -11,7 +12,7 @@ from .serializers import (
     GrammarTopicSerializer, GrammarTopicSummarySerializer, GrammarLessonSerializer,
     GrammarMistakeHistorySerializer,
     GrammarExerciseSubmissionSerializer, GrammarMistakeLogSerializer,
-    GrammarEvaluationRequestSerializer, GrammarEvaluationResponseSerializer
+    GrammarEvaluationRequestSerializer, GrammarEvaluationResponseSerializer, exercises_with_ids
 )
 from django_app.features.analytics.services import AnalyticsService
 
@@ -19,7 +20,7 @@ from django_app.features.analytics.services import AnalyticsService
 class GrammarLessonCategoryViewSet(viewsets.ModelViewSet):
     queryset = GrammarLessonCategoryModel.objects.all()
     serializer_class = GrammarLessonCategorySerializer
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [GatewayAdminOrReadOnly]
 
     def paginate_queryset(self, queryset):
         if self.request.query_params.get('paginate') == 'false':
@@ -38,7 +39,7 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
     Grammar Topics ViewSet supporting full CRUD for administrators,
     rich articles for DSRichMarkdown, and weak topic recommendations.
     """
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [GatewayAdminOrReadOnly]
     serializer_class = GrammarTopicSerializer
 
     def get_serializer_class(self):
@@ -128,7 +129,7 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
         articles_data = []
         for t in topics:
             quiz_questions = []
-            for ex in (t.exercises_data or []):
+            for ex in exercises_with_ids(t.exercises_data):
                 options = ex.get('options', [])
                 correct_ans = ex.get('correct_answer') or ex.get('answer', '')
                 correct_index = 0
@@ -137,6 +138,7 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
                         correct_index = idx
                         break
                 quiz_questions.append({
+                    'id': ex['id'],
                     'question': ex.get('question') or ex.get('prompt', ''),
                     'options': options,
                     'correct_index': correct_index,
@@ -353,9 +355,15 @@ class GrammarExerciseViewSet(viewsets.ViewSet):
         topic_id = serializer.validated_data['topic_id']
         answers = serializer.validated_data['answers']
 
-        topic = GrammarTopicModel.objects.filter(id=topic_id).first()
+        topic = GrammarTopicModel.objects.select_for_update().filter(id=topic_id).first()
         if not topic:
             return Response({'error': 'GrammarTopic not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        exercises = [exercise for exercise in exercises_with_ids(topic.exercises_data)
+                     if exercise.get('options') and str(exercise.get('correct_answer') or '').strip()]
+        if not exercises or set(answers) != {exercise['id'] for exercise in exercises}:
+            return Response({'detail': 'Answer all current exercises before submitting.'},
+                            status=status.HTTP_400_BAD_REQUEST)
 
         activity, created = AnalyticsService.record_completed_activity(
             request.user, 'exercise_completed', 'grammar',
@@ -371,9 +379,8 @@ class GrammarExerciseViewSet(viewsets.ViewSet):
                 'message': 'Exercise submission was already recorded.'
             })
 
-        exercises = topic.exercises_data
         correct_count = 0
-        total_questions = len(exercises) if exercises else 1
+        total_questions = len(exercises)
 
         mistakes_logged = 0
         for ex in exercises:

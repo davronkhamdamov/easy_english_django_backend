@@ -1,5 +1,7 @@
 import uuid
+from urllib.parse import urlsplit
 from django.db import transaction
+from django.conf import settings
 from django.utils import timezone
 from rest_framework import viewsets, permissions, status
 from rest_framework.exceptions import ValidationError
@@ -17,6 +19,8 @@ from .serializers import (
     AssessmentSubmissionSerializer, AssessmentResultSerializer
 )
 from .services import AssessmentService
+from django_app.shared.ai import AIEngineError
+from django_app.shared.permissions import IsGatewayAdmin
 from django_app.features.identity.models import StudentProfile
 from django_app.features.practice.models import PracticeContent
 from django_app.shared.utils import (
@@ -40,6 +44,30 @@ class TestResultViewSet(viewsets.ModelViewSet):
         serializer.save(user=self.request.user)
 
 
+# Keep this versioned catalog and its grading key together. Options are zero-indexed.
+PLACEMENT_V1 = (
+    ('q1_grammar', 'grammar', 'If I had known, I ___ earlier.',
+     ['would leave', 'would have left', 'will have left'], 1, {}),
+    ('q2_grammar', 'grammar', 'Which sentence uses the passive voice?',
+     ['The team finished the report.', 'The team is writing the report.',
+      'The report was finished on Friday.'], 2, {}),
+    ('q3_vocab', 'vocabulary', 'Which word means “able to recover after difficulty”?',
+     ['rigid', 'resilient', 'reluctant'], 1, {}),
+    ('q4_vocab', 'vocabulary', 'Complete the collocation: ___ a decision.',
+     ['do', 'make', 'put'], 1, {}),
+    ('q5_reading', 'reading', 'When is the library open later than usual?',
+     ['Monday', 'Wednesday', 'Thursday'], 2,
+     {'passage': 'The library closes at six on weekdays, except on Thursdays, when it stays open until eight.'}),
+    ('q6_reading', 'reading', 'Why did the council change the bus route?',
+     ['To reduce fares', 'To reach the new hospital', 'To shorten the weekend service'], 1,
+     {'passage': 'The council extended route 14 after the new hospital opened so that patients could travel there by bus.'}),
+    ('q7_listening', 'listening', 'On which day will the museum tour now take place?',
+     ['Tuesday', 'Wednesday', 'Thursday'], 2, {}),
+    ('q8_listening', 'listening', 'Where should visitors meet?',
+     ['At the ticket office', 'At the east entrance', 'At the main café'], 1, {}),
+)
+
+
 class PlacementDiagnosticViewSet(viewsets.ModelViewSet):
     """
     Handles submitting placement diagnostic answers and calculating band scores & personalized study plan.
@@ -52,7 +80,32 @@ class PlacementDiagnosticViewSet(viewsets.ModelViewSet):
             return PlacementDiagnosticResult.objects.none()
         return PlacementDiagnosticResult.objects.filter(user=self.request.user).order_by('-created_at')
 
+    @staticmethod
+    def catalog():
+        audio_url = settings.PLACEMENT_V1_AUDIO_URL
+        try:
+            parsed = urlsplit(audio_url)
+            has_audio = parsed.scheme == 'https' and bool(parsed.hostname)
+        except ValueError:
+            has_audio = False
+        return [question for question in PLACEMENT_V1 if has_audio or question[1] != 'listening']
+
+    @action(detail=False, methods=['get'])
+    def questions(self, request):
+        return Response([
+            {
+                'id': question_id, 'section': skill, 'question_text': prompt, 'options': options, **extra,
+                **({'audio_url': settings.PLACEMENT_V1_AUDIO_URL} if skill == 'listening' else {}),
+            }
+            for question_id, skill, prompt, options, _, extra in self.catalog()
+        ])
+
+    @action(detail=False, methods=['post'], url_path='submit')
+    def submit(self, request):
+        return self.submit_diagnostic(request)
+
     @action(detail=False, methods=['post'])
+    @transaction.atomic
     def submit_diagnostic(self, request):
         serializer = PlacementDiagnosticSubmissionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -61,39 +114,31 @@ class PlacementDiagnosticViewSet(viewsets.ModelViewSet):
         user_answers = data.get('user_answers', {})
         target_band = data.get('target_band', 7.5)
 
-        answer_key = {
-            'q1_grammar': (1, 'grammar'),
-            'q2_grammar': (2, 'grammar'),
-            'q3_vocab': (1, 'vocabulary'),
-            'q4_vocab': (1, 'vocabulary'),
-            'q5_reading': (2, 'reading'),
-            'q6_reading': (1, 'reading'),
-            'q7_listening': (2, 'listening'),
-            'q8_listening': (1, 'listening'),
-        }
+        catalog = {question[0]: question for question in self.catalog()}
+        if any(qid not in catalog or index < 0 or index >= len(catalog[qid][3])
+               for qid, index in user_answers.items()):
+            raise ValidationError({'user_answers': 'Invalid question ID or option index.'})
 
-        correct_counts = {'grammar': 0, 'vocabulary': 0, 'reading': 0, 'listening': 0}
-        total_counts = {'grammar': 0, 'vocabulary': 0, 'reading': 0, 'listening': 0}
-
-        for q_id, (correct_idx, skill) in answer_key.items():
+        correct_counts = dict.fromkeys(('grammar', 'vocabulary', 'reading', 'listening'), 0)
+        total_counts = correct_counts.copy()
+        for q_id, skill, _, _, correct_idx, _ in catalog.values():
             total_counts[skill] += 1
             if user_answers.get(q_id) == correct_idx:
                 correct_counts[skill] += 1
 
         def calc_skill_band(skill_name):
             tot = total_counts[skill_name]
-            if tot == 0:
-                return 5.5
             ratio = correct_counts[skill_name] / tot
             raw = 4.0 + (ratio * 5.0)
             return round(raw * 2) / 2.0
 
-        grammar_band = calc_skill_band('grammar')
-        vocab_band = calc_skill_band('vocabulary')
-        reading_band = calc_skill_band('reading')
-        listening_band = calc_skill_band('listening')
+        skill_bands = {skill: calc_skill_band(skill) for skill, total in total_counts.items() if total}
+        grammar_band = skill_bands['grammar']
+        vocab_band = skill_bands['vocabulary']
+        reading_band = skill_bands['reading']
+        listening_band = skill_bands.get('listening', 0.0)
 
-        raw_overall = (grammar_band + vocab_band + reading_band + listening_band) / 4.0
+        raw_overall = sum(skill_bands.values()) / len(skill_bands)
         overall_band = round(raw_overall * 2) / 2.0
 
         if overall_band >= 8.0:
@@ -132,7 +177,7 @@ class PlacementDiagnosticViewSet(viewsets.ModelViewSet):
 
         if listening_band >= 7.0:
             strengths.append('High comprehension of connected speech and accents.')
-        else:
+        elif listening_band:
             weaknesses.append('Distractor recognition in Section 3/4 dialogues.')
 
         daily_mins = 60 if overall_band < 6.0 else (45 if overall_band < 7.0 else 30)
@@ -173,19 +218,25 @@ class PlacementDiagnosticViewSet(viewsets.ModelViewSet):
             recommended_daily_minutes=daily_mins,
             estimated_weeks_to_target=est_weeks,
             user_answers=user_answers,
-            skill_breakdown={
-                'Grammar': grammar_band,
-                'Vocabulary': vocab_band,
-                'Reading': reading_band,
-                'Listening': listening_band,
-            },
+            skill_breakdown={skill.title(): band for skill, band in skill_bands.items()},
             strengths=strengths,
             weaknesses=weaknesses,
             weekly_schedule=weekly_schedule,
             key_milestones=key_milestones,
         )
 
-        return Response(PlacementDiagnosticResultSerializer(result).data, status=status.HTTP_201_CREATED)
+        payload = PlacementDiagnosticResultSerializer(result).data
+        payload['accuracy_percentage'] = sum(correct_counts.values()) * 100 / len(catalog)
+        payload['section_scores'] = {
+            skill.title(): {
+                'score': correct_counts[skill] * 100 / total,
+                'band': skill_bands[skill],
+                'level': f'Band {skill_bands[skill]:g}',
+            }
+            for skill, total in total_counts.items() if total
+        }
+        payload['recommended_starting_point'] = f'{level_str} study plan · {daily_mins} minutes per day'
+        return Response(payload, status=status.HTTP_201_CREATED)
 
 
 class MockExamViewSet(viewsets.ModelViewSet):
@@ -195,6 +246,30 @@ class MockExamViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = MockExamPaperSerializer
     queryset = MockExamPaperModel.objects.all()
+
+    def get_permissions(self):
+        if self.action in {'create', 'update', 'partial_update', 'destroy'}:
+            return [IsGatewayAdmin()]
+        return super().get_permissions()
+
+    @staticmethod
+    def _learner_content(value):
+        if isinstance(value, dict):
+            return {
+                key: MockExamViewSet._learner_content(item)
+                for key, item in value.items()
+                if key not in {'correct_answer', 'correctAnswer', 'correct_option_index',
+                               'correct_index', 'answer', 'answer_key', 'explanation',
+                               'sample_answer', 'sampleAnswer', 'transcript'}
+            }
+        if isinstance(value, (list, tuple)):
+            return [MockExamViewSet._learner_content(item) for item in value]
+        return value
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        response.data = self._learner_content(response.data)
+        return response
 
     @staticmethod
     def _practice_papers(exam_type='academic', module=None):
@@ -374,16 +449,16 @@ class MockExamViewSet(viewsets.ModelViewSet):
             paper = DailyQuestService.resolve_paper(paper_id)
             if paper is None:
                 return Response({'detail': 'Daily quest content is unavailable.'}, status=404)
-            return Response(paper)
+            return Response(self._learner_content(paper))
         practice_paper = next((paper for paper in self._practice_papers(exam_type)
                                if paper['id'] == paper_id), None)
         if practice_paper:
-            return Response(practice_paper)
+            return Response(self._learner_content(practice_paper))
         lesson_paper = next((paper for paper in self._reading_lesson_papers(exam_type)
                              if paper['id'] == paper_id), None)
         if lesson_paper:
-            return Response(lesson_paper)
-        return super().retrieve(request, *args, **kwargs)
+            return Response(self._learner_content(lesson_paper))
+        return Response(self._learner_content(self.get_serializer(self.get_object()).data))
 
     @action(detail=True, methods=['get'], url_path=r'skills/(?P<skill>[^/.]+)')
     def skill_content(self, request, pk=None, skill=None):
@@ -405,7 +480,7 @@ class MockExamViewSet(viewsets.ModelViewSet):
                 None,
             )
             if section:
-                return Response(section)
+                return Response(self._learner_content(section))
             return Response({'detail': 'Skill is not included in this test.'}, status=status.HTTP_404_NOT_FOUND)
 
         lesson_paper = next((paper for paper in self._reading_lesson_papers(exam_type)
@@ -414,7 +489,7 @@ class MockExamViewSet(viewsets.ModelViewSet):
             section = next((section for section in lesson_paper['sections']
                             if section['skill'] == skill), None)
             if section:
-                return Response(section)
+                return Response(self._learner_content(section))
             return Response({'detail': 'Skill is not included in this test.'}, status=status.HTTP_404_NOT_FOUND)
 
         paper = self.get_object()
@@ -424,7 +499,7 @@ class MockExamViewSet(viewsets.ModelViewSet):
             None,
         )
         if section:
-            return Response(section)
+            return Response(self._learner_content(section))
         return Response({'detail': 'Skill is not included in this test.'}, status=status.HTTP_404_NOT_FOUND)
 
     @action(detail=False, methods=['get'], url_path='papers')
@@ -606,17 +681,29 @@ class AssessmentEngineViewSet(viewsets.ViewSet):
         serializer = AssessmentSubmissionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         
-        user = request.user
-        result = AssessmentService.evaluate(
-            user=user,
-            module_type=serializer.validated_data['module_type'],
-            content_id=serializer.validated_data['content_id'],
-            user_answers=serializer.validated_data['user_answers'],
-            metadata=serializer.validated_data.get('metadata'),
-            time_spent_seconds=serializer.validated_data.get('time_spent_seconds', 0),
-            client_event_id=request.headers.get('Idempotency-Key'),
-        )
-        
+        data = serializer.validated_data
+        module = data['module_type']
+        if module in {'writing', 'speaking'}:
+            answers = data['user_answers']
+            key = 'text' if module == 'writing' else 'transcript'
+            value = answers.get(key) if isinstance(answers, dict) else None
+            if not isinstance(value, str) or not value.strip():
+                raise ValidationError({'user_answers': f'Provide a non-empty {key}.'})
+
+        try:
+            result = AssessmentService.evaluate(
+                user=request.user,
+                module_type=module,
+                content_id=data['content_id'],
+                user_answers=data['user_answers'],
+                metadata=data.get('metadata'),
+                time_spent_seconds=data.get('time_spent_seconds', 0),
+                client_event_id=request.headers.get('Idempotency-Key'),
+            )
+        except AIEngineError:
+            return Response({'detail': 'Evaluation is temporarily unavailable.'},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
         result_serializer = AssessmentResultSerializer(data=result)
         result_serializer.is_valid(raise_exception=True)
         return Response(result_serializer.data)

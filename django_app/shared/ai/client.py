@@ -100,88 +100,80 @@ class AIEngineClient:
             raise AIEngineInvalidResponse('Invalid free sentence evaluation.')
         return {key: result[key] for key in ('is_correct', 'feedback', 'corrections', 'band_8_expressions')}
 
+    @staticmethod
+    def _evaluation_result(response):
+        result = response.get('result', response) if isinstance(response, dict) else None
+        if not isinstance(result, dict):
+            raise AIEngineInvalidResponse('Invalid evaluation response.')
+        return result
+
+    @staticmethod
+    def _band(result, key):
+        value = result.get(key)
+        if value is None:
+            return None
+        try:
+            score = float(value)
+        except (TypeError, ValueError) as exc:
+            raise AIEngineInvalidResponse('Invalid evaluation band.') from exc
+        if isinstance(value, bool) or not 0 <= score <= 9:
+            raise AIEngineInvalidResponse('Invalid evaluation band.')
+        return score
+
     def evaluate_writing(self, user_id: str, text: str, task_type: str = "task_2", target_band: float = 7.0, request_id: str = None) -> WritingEvaluationResult:
         req_id = request_id or str(uuid.uuid4())
-        payload = {
-            "task": "writing_evaluation",
-            "user_id": str(user_id),
-            "context": {"task_type": task_type, "target_band": target_band},
-            "input": {"text": text}
-        }
-
-        try:
-            resp = self._make_request("/api/v1/ai/evaluate-writing", payload, timeout=self.timeouts['writing'], request_id=req_id)
-            res = resp.get('result', resp)
-            return WritingEvaluationResult(
-                overall_band=float(res.get('overall_band', 6.5)),
-                task_achievement_score=float(res.get('task_achievement_score', res.get('overall_band', 6.5))),
-                coherence_cohesion_score=float(res.get('coherence_cohesion_score', res.get('overall_band', 6.5))),
-                lexical_resource_score=float(res.get('lexical_resource_score', res.get('overall_band', 6.5))),
-                grammar_accuracy_score=float(res.get('grammar_accuracy_score', res.get('overall_band', 6.5))),
-                sub_scores=res.get('sub_scores', {}),
-                feedback=res.get('feedback', {}),
-                strengths=res.get('strengths', []),
-                weaknesses=res.get('weaknesses', []),
-                corrected_text=res.get('corrected_text', text),
-                request_id=req_id
-            )
-        except AIEngineError as e:
-            logger.info(f"Falling back to Django heuristic evaluation for writing (req_id={req_id}): {e}")
-            # Robust educational fallback when AI Engine is unreachable
-            return WritingEvaluationResult(
-                overall_band=6.5,
-                task_achievement_score=6.5,
-                coherence_cohesion_score=6.5,
-                lexical_resource_score=6.0,
-                grammar_accuracy_score=6.5,
-                sub_scores={"Task Achievement": 6.5, "Coherence": 6.5, "Lexical": 6.0, "Grammar": 6.5},
-                feedback={"general": "Essay displays clear structure. Work on expanding academic vocabulary range."},
-                strengths=["Good essay organization", "Clear paragraph division"],
-                weaknesses=["Use more formal connectors", "Avoid informal phrasing"],
-                corrected_text=text,
-                request_id=req_id
-            )
+        payload = {"essay_text": text, "task_type": task_type.replace('_', ' ')}
+        res = self._evaluation_result(self._make_request(
+            "/api/v1/ai/evaluate-writing", payload, timeout=self.timeouts['writing'], request_id=req_id,
+        ))
+        strengths = res.get('strengths', [])
+        weaknesses = res.get('weaknesses', [])
+        feedback = res.get('feedback', {})
+        feedback = {**feedback, **{key: res[key] for key in ('grammar_corrections', 'improved_sample') if res.get(key)}}
+        band = self._band(res, 'overall_band')
+        if band is None and not (feedback or strengths or weaknesses):
+            raise AIEngineInvalidResponse('Writing evaluation contained no feedback.')
+        return WritingEvaluationResult(
+            overall_band=band,
+            task_achievement_score=self._band(res, 'task_achievement_score'),
+            coherence_cohesion_score=self._band(res, 'coherence_cohesion_score'),
+            lexical_resource_score=self._band(res, 'lexical_resource_score'),
+            grammar_accuracy_score=self._band(res, 'grammar_accuracy_score'),
+            sub_scores=res.get('sub_scores', {}),
+            feedback=feedback,
+            strengths=strengths,
+            weaknesses=weaknesses,
+            corrected_text=res.get('corrected_text', text),
+            request_id=req_id,
+        )
 
     def evaluate_speaking(self, user_id: str, audio_url: str = None, transcript: str = None, prompt_type: str = "part_2", target_band: float = 7.0, request_id: str = None) -> SpeakingEvaluationResult:
         req_id = request_id or str(uuid.uuid4())
-        payload = {
-            "task": "speaking_evaluation",
-            "user_id": str(user_id),
-            "context": {"prompt_type": prompt_type, "target_band": target_band},
-            "input": {"audio_url": audio_url, "transcript": transcript}
-        }
-
-        try:
-            resp = self._make_request("/api/v1/ai/evaluate-speaking", payload, timeout=self.timeouts['speaking'], request_id=req_id)
-            res = resp.get('result', resp)
-            return SpeakingEvaluationResult(
-                overall_band=float(res.get('overall_band', 6.5)),
-                fluency_coherence_score=float(res.get('fluency_coherence_score', 6.5)),
-                lexical_resource_score=float(res.get('lexical_resource_score', 6.5)),
-                grammatical_range_score=float(res.get('grammatical_range_score', 6.5)),
-                pronunciation_score=float(res.get('pronunciation_score', 6.5)),
-                transcript=res.get('transcript', transcript or ""),
-                sub_scores=res.get('sub_scores', {}),
-                feedback=res.get('feedback', {}),
-                strengths=res.get('strengths', []),
-                weaknesses=res.get('weaknesses', []),
-                request_id=req_id
-            )
-        except AIEngineError as e:
-            logger.info(f"Falling back to Django heuristic evaluation for speaking (req_id={req_id}): {e}")
-            return SpeakingEvaluationResult(
-                overall_band=6.5,
-                fluency_coherence_score=6.5,
-                lexical_resource_score=6.5,
-                grammatical_range_score=6.0,
-                pronunciation_score=6.5,
-                transcript=transcript or "Recorded response analysis completed.",
-                sub_scores={"Fluency": 6.5, "Lexical": 6.5, "Grammar": 6.0, "Pronunciation": 6.5},
-                feedback={"general": "Pacing is good with minimal hesitation. Practice complex sentence stress."},
-                strengths=["Fluent delivery", "Natural pauses"],
-                weaknesses=["Reduce hesitation on complex academic topics"],
-                request_id=req_id
-            )
+        _, _, part = prompt_type.rpartition('_')
+        payload = {"transcript": transcript, "part": int(part) if part in {'1', '2', '3'} else 2}
+        res = self._evaluation_result(self._make_request(
+            "/api/v1/ai/evaluate-speaking", payload, timeout=self.timeouts['speaking'], request_id=req_id,
+        ))
+        strengths = res.get('strengths', [])
+        weaknesses = res.get('weaknesses', res.get('areas_for_improvement', []))
+        feedback = res.get('feedback', {})
+        feedback = {**feedback, **{key: res[key] for key in ('grammar_errors', 'vocabulary_tips') if res.get(key)}}
+        band = self._band(res, 'overall_band')
+        if band is None and not (feedback or strengths or weaknesses):
+            raise AIEngineInvalidResponse('Speaking evaluation contained no feedback.')
+        return SpeakingEvaluationResult(
+            overall_band=band,
+            fluency_coherence_score=self._band(res, 'fluency_coherence_score'),
+            lexical_resource_score=self._band(res, 'lexical_resource_score'),
+            grammatical_range_score=self._band(res, 'grammatical_range_score'),
+            pronunciation_score=self._band(res, 'pronunciation_score'),
+            transcript=res.get('transcript', transcript or ""),
+            sub_scores=res.get('sub_scores', {}),
+            feedback=feedback,
+            strengths=strengths,
+            weaknesses=weaknesses,
+            request_id=req_id,
+        )
 
     def synthesize_learning_memory(self, user_profile: dict, mistake_history: list, vocab_mastery: list, test_results: list = None, practice_attempts: list = None, request_id: str = None) -> MemorySynthesisResult:
         req_id = request_id or str(uuid.uuid4())

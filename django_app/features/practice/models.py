@@ -30,6 +30,7 @@ class PracticeContent(models.Model):
             'module': self.module,
             'title': self.title,
             'difficulty': self.difficulty,
+            'is_published': self.is_published,
         }
 
     def __str__(self):

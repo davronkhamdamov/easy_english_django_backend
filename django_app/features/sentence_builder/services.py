@@ -9,7 +9,7 @@ from .models import SentenceBuilderPromptModel
 
 
 def select_sentence_word(word_id=None, after_word_id=None):
-    words = WordBankItem.objects.exclude(word='').order_by('pk')
+    words = WordBankItem.objects.filter(owner__isnull=True).exclude(word='').order_by('pk')
     if word_id is not None:
         return words.filter(pk=word_id).first()
 
@@ -46,7 +46,7 @@ def check_free_sentence(sentence):
                 phrase = ' '.join(tokens[start:start + length])
                 phrases.setdefault(phrase, len(phrases))
     matches = (
-        WordBankItem.objects.annotate(normalized_word=Lower('word'))
+        WordBankItem.objects.filter(owner__isnull=True).annotate(normalized_word=Lower('word'))
         .filter(normalized_word__in=phrases)
         .values('id', 'word', 'cefr_level', 'normalized_word')
     )

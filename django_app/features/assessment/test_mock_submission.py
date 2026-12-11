@@ -4,6 +4,8 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from django_app.features.identity.models import User
+from django_app.features.practice.models import PracticeAttempt
+from django_app.shared.ai import AIEngineUnavailable
 from django_app.features.assessment.models import MockExamResultModel
 from django_app.features.assessment.serializers import MockExamResultSerializer
 
@@ -25,6 +27,13 @@ class MockSubmissionAnswerTests(TestCase):
         user = User.objects.create_user(username='answers', email='answers@example.com', password='test-password')
         client = APIClient()
         client.force_authenticate(user)
+        paper = client.get('/api/v1/mock-exam/practice-test/')
+        self.assertEqual(paper.status_code, 200, paper.data)
+        for question in paper.data['sections'][0]['passages'][0]['questions']:
+            self.assertNotIn('correct_answer', question)
+            self.assertNotIn('explanation', question)
+        self.assertEqual(client.post('/api/v1/mock-exam/', {}, format='json').status_code, 403)
+
         response = client.post('/api/v1/mock-exam/submit/', {
             'exam_paper_id': 'practice-test',
             'user_answers': {'q1': ' true ', 'q2': 'TRUE', 'q3': 'One'},
@@ -42,3 +51,22 @@ class MockSubmissionAnswerTests(TestCase):
     def test_legacy_result_without_analysis_serializes_safely(self):
         result = MockExamResultModel(exam_paper_id='old', overall_band=1, detailed_feedback={})
         self.assertEqual(MockExamResultSerializer(result).data['answer_analysis'], [])
+
+
+    @patch('django_app.shared.ai.client.AIEngineClient._make_request')
+    def test_qualitative_evaluation_and_outage_do_not_create_scored_attempts(self, engine_request):
+        user = User.objects.create_user(username='writing-assessment', email='writing-test@example.com')
+        client = APIClient()
+        client.force_authenticate(user)
+        payload = {'module_type': 'writing', 'content_id': 'essay-1', 'user_answers': {'text': 'My essay.'}}
+        route = '/api/v1/assessment/evaluate/'
+
+        engine_request.return_value = {'strengths': ['Clear thesis']}
+        response = client.post(route, payload, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIsNone(response.data['band_score'])
+        self.assertEqual(response.data['feedback']['strengths'], ['Clear thesis'])
+
+        engine_request.side_effect = AIEngineUnavailable('Offline')
+        self.assertEqual(client.post(route, payload, format='json').status_code, 503)
+        self.assertFalse(PracticeAttempt.objects.filter(user=user).exists())

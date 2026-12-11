@@ -35,3 +35,12 @@ class HasGatewayRole(BasePermission):
             return False
         user_roles = getattr(request, 'user_roles', [])
         return self.required_role in user_roles if self.required_role else True
+
+
+class IsGatewayAdmin(HasGatewayRole):
+    required_role = 'admin'
+
+
+class GatewayAdminOrReadOnly(IsGatewayAdmin):
+    def has_permission(self, request, view):
+        return request.method in ('GET', 'HEAD', 'OPTIONS') or super().has_permission(request, view)

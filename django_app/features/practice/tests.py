@@ -1,50 +1,69 @@
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
-from rest_framework import status
+
+from .models import PracticeContent
 
 
+@override_settings(GATEWAY_SECRET='practice-test-secret')
 class PracticeContentApiTests(TestCase):
+    route = '/api/v1/practice/content'
+    admin = {
+        'HTTP_X_GATEWAY_SECRET': 'practice-test-secret',
+        'HTTP_X_USER_ID': 'practice-admin',
+        'HTTP_X_USER_ROLES': 'admin',
+    }
+
     def setUp(self):
         self.client = APIClient()
+        PracticeContent.objects.create(
+            id='published', title='Speaking prompt', module='speaking',
+            difficulty='band_7_plus', is_published=True,
+        )
+        PracticeContent.objects.create(
+            id='draft', title='Reading prompt', module='reading', difficulty='hard',
+        )
 
-    def test_list_practice_content_collection(self):
-        response = self.client.get('/api/v1/practice/content')
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertIn('items', response.data)
-        self.assertIn('count', response.data)
-        self.assertGreaterEqual(response.data['count'], 20)
+    def test_public_collection_filters_only_published_records(self):
+        for query in ('', '?module=speaking', '?difficulty=band_7_plus'):
+            with self.subTest(query=query):
+                response = self.client.get(self.route + query)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual([item['id'] for item in response.data['items']], ['published'])
+        self.assertEqual(self.client.get(self.route + '?module=reading').data['count'], 0)
+        self.assertEqual(self.client.get(self.route + '/draft').status_code, 404)
 
-    def test_filter_practice_content_by_module(self):
-        response = self.client.get('/api/v1/practice/content?module=speaking')
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        for item in response.data['items']:
-            self.assertEqual(item['module'], 'speaking')
-
-    def test_filter_practice_content_by_difficulty(self):
-        response = self.client.get('/api/v1/practice/content?difficulty=band_7_plus')
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        for item in response.data['items']:
-            self.assertEqual(item['difficulty'], 'band_7_plus')
-
-    def test_create_and_delete_practice_content(self):
+    def test_admin_edits_and_publishes_by_id(self):
         payload = {
             'title': 'Automated Test Cue Card',
             'module': 'speaking',
             'difficulty': 'hard',
             'question_prompt': 'Describe a modern technological breakthrough.',
-            'sample_answer': 'Quantum computing and generative foundation models.'
+            'sample_answer': 'Quantum computing and generative foundation models.',
         }
-        create_resp = self.client.post('/api/v1/practice/content', payload, format='json')
-        self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
-        item_id = create_resp.data['id']
-        self.assertEqual(create_resp.data['title'], payload['title'])
+        response = self.client.post(self.route, payload, format='json', **self.admin)
+        self.assertEqual(response.status_code, 201, response.data)
+        item_id = response.data['id']
+        detail = f'{self.route}/{item_id}'
+        self.assertEqual(self.client.get(detail).status_code, 404)
+        self.assertEqual(self.client.get(detail + '?include_drafts=true').status_code, 401)
+        self.assertEqual(self.client.get(detail + '?include_drafts=true', **self.admin).data['id'], item_id)
+        self.assertEqual(self.client.get(self.route + '?include_drafts=true', **self.admin).data['count'], 3)
 
-        # Fetch detail
-        detail_resp = self.client.get(f'/api/v1/practice/content/{item_id}')
-        self.assertEqual(detail_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(detail_resp.data['id'], item_id)
+        learner = {**self.admin, 'HTTP_X_USER_ID': 'practice-learner', 'HTTP_X_USER_ROLES': 'student'}
+        self.assertEqual(self.client.patch(detail, {'is_published': True}, format='json', **learner).status_code, 403)
+        self.assertEqual(self.client.get(detail + '?include_drafts=true', **learner).status_code, 403)
 
-        # Delete
-        del_resp = self.client.delete(f'/api/v1/practice/content/{item_id}')
-        self.assertEqual(del_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(del_resp.data['status'], 'deleted')
+        updated = self.client.patch(
+            detail, {'title': 'Edited title', 'is_published': True}, format='json', **self.admin,
+        )
+        self.assertEqual(updated.status_code, 200, updated.data)
+        public = self.client.get(detail).data
+        self.assertEqual(public['id'], item_id)
+        self.assertEqual(public['title'], 'Edited title')
+        self.assertEqual(public['sample_answer'], payload['sample_answer'])
+        self.assertEqual(PracticeContent.objects.count(), 3)
+
+        self.client.patch(detail, {'is_published': False}, format='json', **self.admin)
+        self.assertEqual(self.client.get(detail).status_code, 404)
+        self.assertEqual(self.client.delete(detail, **self.admin).status_code, 200)
+        self.assertFalse(PracticeContent.objects.filter(pk=item_id).exists())

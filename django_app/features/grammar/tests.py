@@ -1,4 +1,4 @@
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 from rest_framework import status
 from django_app.features.identity.models import User
@@ -122,7 +122,29 @@ class GrammarFeatureTests(TestCase):
         self.assertIsNotNone(progress)
         self.assertTrue(progress.mastery_percentage > 0)
 
+    def test_legacy_quiz_ids_and_retry_update_progress_once(self):
+        exercise = {key: value for key, value in self.topic.exercises_data[0].items() if key != 'id'}
+        self.topic.exercises_data = [exercise, {**exercise, 'sentence_with_blank': 'It was _____ hour ago.'}]
+        self.topic.save(update_fields=['exercises_data'])
+        detail = self.client.get(f'/api/v1/grammar/topics/{self.topic.pk}/').data
+        first, second = [item['id'] for item in detail['exercises']]
+        self.assertNotEqual(first, second)
+
+        payload = {'topic_id': self.topic.pk, 'answers': {first: 'an', second: 'a'}}
+        route = '/api/v1/grammar/exercise/submit/'
+        headers = {'HTTP_IDEMPOTENCY_KEY': 'ad2a59b9-a4c0-4562-9d65-90c226d89ba5'}
+        first_response = self.client.post(route, payload, format='json', **headers)
+        self.assertEqual(first_response.status_code, 200, first_response.data)
+        self.assertEqual(first_response.data['score_percentage'], 50)
+        self.assertEqual(self.client.post(route, payload, format='json', **headers).status_code, 200)
+        self.assertEqual(GrammarMistakeHistory.objects.get(user=self.user).occurrence_count, 1)
+        self.assertEqual(UserGrammarTopicProgress.objects.get(user=self.user, topic=self.topic).mastery_percentage, 30)
+
+    @override_settings(GATEWAY_SECRET='test-gateway-secret')
     def test_crud_grammar_topic(self):
+        self.client.force_authenticate(user=None)
+        self.client.credentials(HTTP_X_GATEWAY_SECRET='test-gateway-secret',
+                                HTTP_X_USER_ID=str(self.user.pk), HTTP_X_USER_ROLES='admin')
         # Create
         create_resp = self.client.post('/api/v1/grammar/topics/', {
             'title': 'Inversion Structures',
@@ -165,7 +187,11 @@ class GrammarFeatureTests(TestCase):
                 self.assertEqual(lesson['exercises'], [])
                 self.assertEqual(lesson['markdown_content'].count('### '), 6)
 
+    @override_settings(GATEWAY_SECRET='test-gateway-secret')
     def test_authored_vocabulary_lesson_appears_in_vocabulary_catalog(self):
+        self.client.force_authenticate(user=None)
+        self.client.credentials(HTTP_X_GATEWAY_SECRET='test-gateway-secret',
+                                HTTP_X_USER_ID=str(self.user.pk), HTTP_X_USER_ROLES='admin')
         topics_url = '/api/v1/grammar/topics/'
         response = self.client.post(topics_url, {
             'title': 'Study Habits Vocabulary',
@@ -183,3 +209,13 @@ class GrammarFeatureTests(TestCase):
         grammar = self.client.get(f'{topics_url}?type=grammar&paginate=false')
         self.assertNotIn(lesson_id, [item['id'] for item in grammar.data])
 
+
+
+    def test_shared_content_reads_and_write_permissions(self):
+        guest = APIClient()
+        for collection in ('topics', 'categories'):
+            url = f'/api/v1/grammar/{collection}/'
+            self.assertEqual(guest.get(url).status_code, 200)
+            self.assertEqual(guest.post(url, {}, format='json').status_code, 401)
+            self.assertEqual(self.client.post(url, {}, format='json').status_code, 403)
+        self.assertEqual(self.client.delete(f'/api/v1/grammar/topics/{self.topic.id}/').status_code, 403)

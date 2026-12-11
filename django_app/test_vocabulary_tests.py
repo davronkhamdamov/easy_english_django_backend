@@ -112,7 +112,8 @@ class VocabularyTestsAPI(APITestCase):
         self.assertEqual(self.client.post(words, self.word, format='json', **student).status_code, 403)
 
     def test_context_answers_are_graded_and_credited_once_per_learner(self):
-        category = VocabularyTestCategory.objects.create(title='Academic verbs', is_published=True)
+        lesson = GrammarTopicModel.objects.create(id='context-test-lesson', type='vocabulary', title='Context')
+        category = VocabularyTestCategory.objects.create(title='Academic verbs', is_published=True, lesson=lesson)
         question = VocabularyTestWord.objects.create(category=category, **self.word)
         route = f'{self.catalog}{category.pk}/submit/'
         overview = '/api/v1/dashboard/overview/'
@@ -165,3 +166,18 @@ class VocabularyTestsAPI(APITestCase):
                                           format='json', **self.admin)
         self.assertEqual(invalid_patch.status_code, 400)
         self.assertIn('highlighted_word', invalid_patch.data)
+
+
+    def test_deleted_vocabulary_lesson_hides_linked_quiz(self):
+        lesson = GrammarTopicModel.objects.create(id='removed-vocab-lesson', type='vocabulary', title='Removed')
+        category = VocabularyTestCategory.objects.create(title='Quiz', is_published=True, lesson=lesson)
+        VocabularyTestWord.objects.create(category=category, **self.word)
+        route = f'{self.catalog}{category.pk}/'
+        self.assertEqual(self.client.get(route).status_code, 200)
+
+        lesson.delete()
+        category.refresh_from_db()
+        self.assertIsNone(category.lesson_id)
+        self.assertFalse(category.is_published)
+        self.assertEqual(self.client.get(route).status_code, 404)
+        self.assertEqual(self.client.get(self.catalog).data, [])

@@ -38,7 +38,7 @@ class WordBankViewSet(viewsets.ModelViewSet):
         )
         fields = ['mastery_level', 'interval_days', 'easiness_factor',
                   'repetition_count', 'last_reviewed_at', 'next_review_at']
-        return self.queryset.filter(
+        return WordBankItem.visible_to(self.request.user).filter(
             vocabularymastery__user=self.request.user,
             vocabularymastery__meaning_index=0,
         ).annotate(**{
@@ -49,6 +49,7 @@ class WordBankViewSet(viewsets.ModelViewSet):
     def _word_data(self, item):
         return self.get_serializer(self.get_queryset().get(pk=item.pk)).data
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         """
         Create or save a vocabulary flashcard item in the Word Bank.
@@ -58,85 +59,63 @@ class WordBankViewSet(viewsets.ModelViewSet):
 
         # 1. Clean and normalize headword
         raw_word = str(data.get('word', '')).strip()
-        if not raw_word:
-            return Response({'error': 'Word field is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not raw_word or len(raw_word) > 100:
+            return Response({'error': 'Provide a word of 1 to 100 characters.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # 2. Extract or generate ID (ensure valid UUID)
-        raw_id = data.get('id')
-        item_id = None
-        if raw_id:
-            try:
-                item_id = uuid.UUID(str(raw_id))
-            except (ValueError, TypeError):
-                item_id = None
+        visible = WordBankItem.visible_to(request.user).filter(word__iexact=raw_word)
+        try:
+            item_id = uuid.UUID(str(data.get('id')))
+        except (TypeError, ValueError):
+            item_id = None
 
-        # 3. Check if word already exists in WordBankItem (case-insensitive)
-        existing_item = WordBankItem.objects.filter(word__iexact=raw_word).first()
-        if existing_item:
-            item = existing_item
-            updated = False
-            if not item.phonetic and data.get('phonetic'):
-                item.phonetic = data.get('phonetic')
-                updated = True
-            if data.get('definition'):
-                def_text = data.get('definition')
-                if not any(isinstance(m, dict) and m.get('definition') == def_text for m in item.meanings):
-                    item.meanings.append({'definition': def_text, 'part_of_speech': (data.get('grammatical_forms') or [''])[0]})
-                    updated = True
-            if data.get('example'):
-                ex_text = data.get('example')
-                if ex_text not in item.examples:
-                    item.examples.append(ex_text)
-                    updated = True
-            if updated:
-                item.save()
-        else:
-            meanings = data.get('meanings', [])
-            if not meanings and data.get('definition'):
-                pos = (data.get('grammatical_forms') or [''])[0] if isinstance(data.get('grammatical_forms'), list) else ''
-                meanings = [{'definition': data.get('definition'), 'part_of_speech': pos}]
+        meanings = data.get('meanings')
+        if not isinstance(meanings, list) or not meanings:
+            forms = data.get('grammatical_forms')
+            part_of_speech = forms[0] if isinstance(forms, list) and forms else ''
+            meanings = [{'definition': str(data['definition']), 'part_of_speech': part_of_speech}] if data.get('definition') else []
+        examples = data.get('examples')
+        if not isinstance(examples, list) or not examples:
+            examples = [str(data['example'])] if data.get('example') else []
 
-            examples = data.get('examples', [])
-            if not examples and data.get('example'):
-                examples = [data.get('example')]
+        curated = visible.filter(owner__isnull=True)
+        item = curated.filter(pk=item_id).first() if item_id else None
+        if item is not None:
+            definitions = [meaning.get('definition') for meaning in item.meanings if isinstance(meaning, dict)]
+            if any(not isinstance(meaning, dict) or meaning.get('definition') not in definitions for meaning in meanings):
+                item = None
+            elif any(example not in item.examples for example in examples):
+                item = None
 
-            create_kwargs = {
-                'word': raw_word,
-                'phonetic': data.get('phonetic', '') or data.get('ipa_pronunciation', ''),
-                'cefr_level': data.get('cefr_level', 'B2'),
-                'meanings': meanings if isinstance(meanings, list) else [],
-                'examples': examples if isinstance(examples, list) else [],
-                'collocations': data.get('collocations', []) if isinstance(data.get('collocations'), list) else [],
-                'synonyms': data.get('synonyms', []) if isinstance(data.get('synonyms'), list) else [],
-                'antonyms': data.get('antonyms', []) if isinstance(data.get('antonyms'), list) else [],
-                'grammatical_forms': data.get('grammatical_forms', []) if isinstance(data.get('grammatical_forms'), list) else [],
-                'idioms': data.get('idioms', []) if isinstance(data.get('idioms'), list) else [],
-                'phrasal_verbs': data.get('phrasal_verbs', []) if isinstance(data.get('phrasal_verbs'), list) else [],
-                'audio_url': data.get('audio_url') or None,
+        if item is None and not (meanings or examples):
+            item = visible.filter(owner=request.user).first() or curated.first()
+        if item is None:
+            fields = {
+                key: data[key] for key in (
+                    'collocations', 'synonyms', 'antonyms', 'grammatical_forms', 'idioms', 'phrasal_verbs',
+                ) if isinstance(data.get(key), list)
             }
-            if item_id:
-                create_kwargs['id'] = item_id
-
-            item = WordBankItem.objects.create(**create_kwargs)
-
-        # 4. Associate with user VocabularyMastery if authenticated
-        mastery = None
-        if request.user and request.user.is_authenticated:
-            now = timezone.now()
-            mastery, _ = VocabularyMastery.objects.get_or_create(
-                user=request.user,
-                word_item=item,
-                meaning_index=0,
+            item, created = WordBankItem.objects.select_for_update().get_or_create(
+                owner=request.user,
+                word__iexact=raw_word,
                 defaults={
-                    'mastery_level': 0,
-                    'easiness_factor': 2.5,
-                    'repetition_count': 0,
-                    'interval_days': 0,
-                    'last_reviewed_at': None,
-                    'next_review_at': now,
-                }
+                    **fields,
+                    'word': raw_word,
+                    'phonetic': data.get('phonetic') or data.get('ipa_pronunciation') or '',
+                    'cefr_level': data.get('cefr_level') or 'B2',
+                    'meanings': meanings,
+                    'examples': examples,
+                    'audio_url': data.get('audio_url') or None,
+                },
             )
+            if not created:
+                new_meanings = [meaning for meaning in meanings if meaning not in item.meanings]
+                new_examples = [example for example in examples if example not in item.examples]
+                if new_meanings or new_examples:
+                    item.meanings.extend(new_meanings)
+                    item.examples.extend(new_examples)
+                    item.save(update_fields=['meanings', 'examples'])
 
+        VocabularyMastery.objects.get_or_create(user=request.user, word_item=item, meaning_index=0)
         return Response(self._word_data(item), status=status.HTTP_201_CREATED)
 
     def destroy(self, request, *args, **kwargs):
@@ -222,7 +201,7 @@ class WordBankViewSet(viewsets.ModelViewSet):
         query = request.query_params.get('q', '').strip()
         cefr = request.query_params.get('cefr', '').upper()
 
-        qs = self.queryset
+        qs = WordBankItem.visible_to(request.user)
         if query:
             qs = qs.filter(word__icontains=query)
         if cefr:
@@ -242,7 +221,9 @@ class VocabularyMasteryViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
             return VocabularyMastery.objects.none()
-        return VocabularyMastery.objects.filter(user=self.request.user).select_related('word_item').order_by('-last_reviewed_at', '-id')
+        return VocabularyMastery.objects.filter(
+            user=self.request.user, word_item__in=WordBankItem.visible_to(self.request.user),
+        ).select_related('word_item').order_by('-last_reviewed_at', '-id')
 
 
 
@@ -266,7 +247,7 @@ class VocabularyMasteryViewSet(viewsets.ModelViewSet):
         now = timezone.now()
         next_review = now + timezone.timedelta(days=interval)
 
-        word_item = WordBankItem.objects.filter(id=word_item_id).first()
+        word_item = WordBankItem.visible_to(request.user).filter(id=word_item_id).first()
         if not word_item:
             return Response({'error': 'WordBankItem not found.'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -314,7 +295,8 @@ class VocabularyKnowledgeGraphViewSet(viewsets.ModelViewSet):
     """
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = VocabularyKnowledgeNodeSerializer
-    queryset = VocabularyKnowledgeNode.objects.all().select_related('word_item', 'topic_node')
+    http_method_names = ['get', 'head', 'options']
+    queryset = VocabularyKnowledgeNode.objects.filter(word_item__owner__isnull=True).select_related('word_item', 'topic_node')
 
     @action(detail=False, methods=['get'], url_path=r'graph/(?P<word_id>[^/.]+)')
     def get_graph(self, request, word_id=None):
@@ -323,23 +305,23 @@ class VocabularyKnowledgeGraphViewSet(viewsets.ModelViewSet):
         """
         node = None
         try:
-            node = VocabularyKnowledgeNode.objects.filter(id=word_id).select_related('word_item', 'topic_node').first()
+            node = self.get_queryset().filter(id=word_id).select_related('word_item', 'topic_node').first()
         except Exception:
             pass
 
         if not node:
             try:
-                node = VocabularyKnowledgeNode.objects.filter(word_item__id=word_id).select_related('word_item', 'topic_node').first()
+                node = self.get_queryset().filter(word_item__id=word_id).select_related('word_item', 'topic_node').first()
             except Exception:
                 pass
 
         if not node:
-            node = VocabularyKnowledgeNode.objects.filter(word_item__word__iexact=str(word_id)).select_related('word_item', 'topic_node').first()
+            node = self.get_queryset().filter(word_item__word__iexact=str(word_id)).select_related('word_item', 'topic_node').first()
 
         if not node:
-            word_item = WordBankItem.objects.filter(word__iexact=str(word_id)).first()
+            word_item = WordBankItem.objects.filter(owner__isnull=True, word__iexact=str(word_id)).first()
             if not word_item:
-                word_item = WordBankItem.objects.first()
+                word_item = WordBankItem.objects.filter(owner__isnull=True).first()
             
             if word_item:
                 node, _ = VocabularyKnowledgeNode.objects.get_or_create(
@@ -356,8 +338,8 @@ class VocabularyKnowledgeGraphViewSet(viewsets.ModelViewSet):
         if not node:
             return Response({'error': f'Vocabulary node for word identifier "{word_id}" not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-        outgoing_edges = VocabularyEdge.objects.filter(source_node=node).select_related('target_node__word_item')
-        incoming_edges = VocabularyEdge.objects.filter(target_node=node).select_related('source_node__word_item')
+        outgoing_edges = VocabularyEdge.objects.filter(source_node=node, target_node__word_item__owner__isnull=True).select_related('target_node__word_item')
+        incoming_edges = VocabularyEdge.objects.filter(target_node=node, source_node__word_item__owner__isnull=True).select_related('source_node__word_item')
 
         edges = list(outgoing_edges) + list(incoming_edges)
 

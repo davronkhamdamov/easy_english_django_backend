@@ -40,6 +40,11 @@ class WordBankItemSerializer(serializers.ModelSerializer):
 class VocabularyMasterySerializer(serializers.ModelSerializer):
     word_details = WordBankItemSerializer(source='word_item', read_only=True)
 
+    def validate_word_item(self, item):
+        if item.owner_id is not None and item.owner_id != self.context['request'].user.pk:
+            raise serializers.ValidationError('Word is unavailable.')
+        return item
+
     class Meta:
         model = VocabularyMastery
         fields = [

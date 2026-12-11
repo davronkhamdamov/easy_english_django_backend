@@ -49,7 +49,7 @@ def run_action(user_id, name, arguments):
             ]:
                 if kind not in ('all', item_kind):
                     continue
-                items = model.objects.all()
+                items = WordBankItem.visible_to(user) if model is WordBankItem else model.objects.all()
                 if query:
                     items = items.filter(Q(**{field + '__icontains': query}))
                 for item in items.order_by(field, 'pk')[:20]:
@@ -57,7 +57,7 @@ def run_action(user_id, name, arguments):
                                     'label': getattr(item, field), 'cefr_level': item.cefr_level})
             return {'items': results, 'limit_per_kind': 20}
         if name == 'start_practice':
-            serializer = SessionCreateSerializer(data=arguments)
+            serializer = SessionCreateSerializer(data=arguments, context={'user': user})
             serializer.is_valid(raise_exception=True)
             return snapshot(create_session(user, serializer.validated_data, delivery='plugin'))
         if name == 'start_sentence_builder':

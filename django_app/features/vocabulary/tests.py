@@ -167,3 +167,21 @@ class WordBankViewSetTests(TestCase):
         self.assertEqual(repeated.data['id'], saved.data['id'])
         self.assertEqual(repeated.data['interval_days'], 4)
         self.assertEqual(repeated.data['repetition_count'], 1)
+
+
+    def test_personal_definitions_stay_with_the_account_that_saved_them(self):
+        catalog = WordBankItem.objects.create(word='private', meanings=[{'definition': 'Catalog text'}])
+        saved = self.request_action('create', 'post', {
+            'id': str(catalog.pk), 'word': 'private', 'definition': 'My personal note', 'example': 'Private example',
+        })
+        self.assertEqual(saved.status_code, 201, saved.data)
+        self.assertEqual(saved.data['definition'], 'My personal note')
+        self.assertNotEqual(str(saved.data['id']), str(catalog.pk))
+        catalog.refresh_from_db()
+        self.assertEqual(catalog.meanings, [{'definition': 'Catalog text'}])
+
+        self.user = User.objects.create_user(username='second-wordbank', email='second-wordbank@example.test')
+        results = self.request_action('search').data
+        self.assertEqual([result['definition'] for result in results], ['Catalog text'])
+        self.assertEqual(self.request_action('list').data['results'], [])
+        self.assertEqual(self.request_action('retrieve', pk=saved.data['id']).status_code, 404)

@@ -149,6 +149,8 @@ class SearchEngineService:
         search_fields = config['search_fields']
         
         qs = model_class.objects.all()
+        if model_class is WordBankItem:
+            qs = qs.filter(owner__isnull=True)
         results = []
         
         if not query:
@@ -229,7 +231,7 @@ class SearchEngineService:
             
         suggestions = []
         
-        words = WordBankItem.objects.filter(word__istartswith=query).values_list('word', flat=True)[:limit]
+        words = WordBankItem.objects.filter(word__istartswith=query, owner__isnull=True).values_list('word', flat=True)[:limit]
         suggestions.extend(list(words))
         
         grammar = GrammarTopicModel.objects.filter(title__istartswith=query).values_list('title', flat=True)[:limit]

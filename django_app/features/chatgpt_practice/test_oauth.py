@@ -27,6 +27,7 @@ VERIFIER = 'a' * 43
 
 
 @override_settings(CSRF_TRUSTED_ORIGINS=[ISSUER.rstrip('/')])
+@override_settings(GATEWAY_SECRET='test-identity-gateway-secret')
 class OAuthFlowTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(username='learner', email='learner@example.test')
@@ -57,6 +58,7 @@ class OAuthFlowTests(TestCase):
         return self.client.post(
             PREFIX + 'approve/', {'code': code}, content_type='application/json',
             HTTP_X_USER_ID=str(self.user.pk), HTTP_X_EASY_ENGLISH_OAUTH_GATEWAY=secret,
+            HTTP_X_GATEWAY_SECRET='test-identity-gateway-secret',
         )
 
     def continue_link(self, page, decision='continue'):

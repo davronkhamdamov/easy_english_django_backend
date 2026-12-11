@@ -6,6 +6,7 @@ Aggregates routes from feature-first packages.
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from django_app.features.vocabulary import quiz_urls as vocabulary_test_urls
+from django_app.shared.account_deletion import delete_gateway_account
 from .views import (
     StudentProfileViewSet, PlacementDiagnosticViewSet, WordBankViewSet,
     VocabularyMasteryViewSet, VocabularyKnowledgeGraphViewSet, GrammarTopicViewSet,
@@ -76,6 +77,7 @@ router.register(r'content-recommendations', ContentRecommendationViewSet, basena
 router.register(r'subscription', SubscriptionViewSet, basename='subscription')
 
 urlpatterns = [
+    path("internal/accounts/<str:gateway_id>/", delete_gateway_account),
     path("api/v1/telegram-membership/", include("django_app.features.identity.telegram_membership")),
     path('api/v1/vocabulary/', include(vocabulary_test_urls)),
     path('api/v1/chatgpt-practice/', include('django_app.features.chatgpt_practice.urls')),

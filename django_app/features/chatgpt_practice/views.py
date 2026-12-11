@@ -26,7 +26,7 @@ class SessionCreateView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
-        serializer = RestSessionCreateSerializer(data=request.data)
+        serializer = RestSessionCreateSerializer(data=request.data, context={'user': request.user})
         serializer.is_valid(raise_exception=True)
         delivery = serializer.validated_data['delivery']
         session = create_session(request.user, serializer.validated_data, delivery=delivery)
@@ -122,7 +122,7 @@ class VocabularyHistoryView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, word_id):
-        word = get_object_or_404(WordBankItem.objects.only('word'), pk=word_id)
+        word = get_object_or_404(WordBankItem.visible_to(request.user).only('word'), pk=word_id)
         pagination = PracticeHistoryPagination()
         return Response(vocabulary_history(
             request.user, word,

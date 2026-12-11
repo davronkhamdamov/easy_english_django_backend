@@ -1,3 +1,6 @@
+from rest_framework import serializers
+from django.db import transaction
+from django.shortcuts import get_object_or_404
 import datetime
 import uuid
 from django.db.models import Avg, Sum
@@ -406,20 +409,47 @@ class UnifiedProgressViewSet(viewsets.ViewSet):
         return Response(payload, status=status.HTTP_200_OK)
 
 
-class PracticeContentView(APIView):
-    """
-    Collection endpoint for practice content items:
-    GET /api/v1/practice/content -> list items with filters (module, difficulty, search)
-    POST /api/v1/practice/content -> create a new practice content prompt
-    """
+class PracticeContentAccess:
     def get_permissions(self):
-        return [permissions.AllowAny()] if self.request.method == 'GET' else [HasGatewayRole(required_role='admin')]
+        if self.request.method in permissions.SAFE_METHODS and not self.include_drafts:
+            return [permissions.AllowAny()]
+        return [HasGatewayRole(required_role='admin')]
 
+    @property
+    def include_drafts(self):
+        return self.request.query_params.get('include_drafts') == 'true'
+
+    def visible_items(self):
+        if self.include_drafts:
+            return PracticeContent.objects.all()
+        return PracticeContent.objects.filter(is_published=True)
+
+    @staticmethod
+    def apply_fields(item, data):
+        fields = data.copy()
+        fields.pop('id', None)
+        for field in ('module', 'title', 'difficulty'):
+            field_value = str(fields.pop(field, getattr(item, field)) or '').strip()
+            setattr(item, field, field_value.lower() if field == 'module' else field_value)
+        if not item.module or not item.title:
+            raise ValidationError({'detail': 'module and title are required.'})
+        published = fields.pop('is_published', fields.pop('isPublished', item.is_published))
+        item.is_published = serializers.BooleanField().run_validation(published)
+        payload = dict(item.payload or {})
+        for key, value in fields.items():
+            if value is None:
+                payload.pop(key, None)
+            else:
+                payload[key] = value
+        item.payload = payload
+
+
+class PracticeContentView(PracticeContentAccess, APIView):
     def get(self, request):
         module = request.query_params.get('module')
         difficulty = request.query_params.get('difficulty')
         search = request.query_params.get('search')
-        items = PracticeContent.objects.filter(is_published=True)
+        items = self.visible_items()
         if module and module.lower() != 'all':
             items = items.filter(module__iexact=module)
         if difficulty and difficulty.lower() != 'all':
@@ -427,49 +457,30 @@ class PracticeContentView(APIView):
         if search:
             items = items.filter(title__icontains=search)
         payload = [item.as_payload() for item in items]
-        return Response({
-            "items": payload,
-            "count": len(payload)
-        }, status=status.HTTP_200_OK)
+        return Response({"items": payload, "count": len(payload)})
 
     def post(self, request):
-        data = request.data.copy()
-        module = str(data.pop('module', '')).strip().lower()
-        title = str(data.pop('title', '')).strip()
-        if not module or not title:
-            raise ValidationError({'detail': 'module and title are required.'})
-        item_id = str(data.pop('id', '')).strip() or f'prc_{module}_{uuid.uuid4().hex[:12]}'
-        difficulty = str(data.pop('difficulty', '')).strip()
-        published = data.pop('is_published', data.pop('isPublished', False))
-        item = PracticeContent.objects.create(
-            id=item_id,
-            module=module,
-            title=title,
-            difficulty=difficulty,
-            payload=dict(data),
-            is_published=bool(published),
-        )
+        item = PracticeContent()
+        self.apply_fields(item, request.data)
+        item.id = str(request.data.get('id') or '').strip() or f'prc_{item.module}_{uuid.uuid4().hex[:12]}'
+        item.save(force_insert=True)
         return Response(item.as_payload(), status=status.HTTP_201_CREATED)
 
 
-class PracticeContentDetailView(APIView):
-    """
-    Item endpoint for practice content items:
-    GET /api/v1/practice/content/<id> -> retrieve details
-    DELETE /api/v1/practice/content/<id> -> delete prompt
-    """
-    def get_permissions(self):
-        return [permissions.AllowAny()] if self.request.method == 'GET' else [HasGatewayRole(required_role='admin')]
-
+class PracticeContentDetailView(PracticeContentAccess, APIView):
     def get(self, request, item_id):
-        item = PracticeContent.objects.filter(id=item_id, is_published=True).first()
-        if item is None:
-            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(item.as_payload(), status=status.HTTP_200_OK)
+        item = get_object_or_404(self.visible_items(), pk=item_id)
+        return Response(item.as_payload())
+
+    @transaction.atomic
+    def patch(self, request, item_id):
+        item = get_object_or_404(PracticeContent.objects.select_for_update(), pk=item_id)
+        self.apply_fields(item, request.data)
+        item.save()
+        return Response(item.as_payload())
 
     def delete(self, request, item_id):
         deleted, _ = PracticeContent.objects.filter(id=item_id).delete()
         if not deleted:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response({"status": "deleted", "id": item_id}, status=status.HTTP_200_OK)
-
+        return Response({"status": "deleted", "id": item_id})

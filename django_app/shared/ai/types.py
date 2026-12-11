@@ -4,11 +4,11 @@ from typing import Dict, List, Any, Optional
 
 @dataclass
 class WritingEvaluationResult:
-    overall_band: float
-    task_achievement_score: float
-    coherence_cohesion_score: float
-    lexical_resource_score: float
-    grammar_accuracy_score: float
+    overall_band: Optional[float]
+    task_achievement_score: Optional[float]
+    coherence_cohesion_score: Optional[float]
+    lexical_resource_score: Optional[float]
+    grammar_accuracy_score: Optional[float]
     sub_scores: Dict[str, float] = field(default_factory=dict)
     feedback: Dict[str, Any] = field(default_factory=dict)
     strengths: List[str] = field(default_factory=list)
@@ -22,11 +22,11 @@ class WritingEvaluationResult:
 
 @dataclass
 class SpeakingEvaluationResult:
-    overall_band: float
-    fluency_coherence_score: float
-    lexical_resource_score: float
-    grammatical_range_score: float
-    pronunciation_score: float
+    overall_band: Optional[float]
+    fluency_coherence_score: Optional[float]
+    lexical_resource_score: Optional[float]
+    grammatical_range_score: Optional[float]
+    pronunciation_score: Optional[float]
     transcript: str = ""
     sub_scores: Dict[str, float] = field(default_factory=dict)
     feedback: Dict[str, Any] = field(default_factory=dict)

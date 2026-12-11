@@ -11,6 +11,7 @@ SECRET_KEY = os.environ.get('SECRET_KEY', 'django-insecure-easy-ielts-refactored
 DEBUG = os.environ.get('DEBUG', 'True').lower() in ('true', '1', 'yes')
 
 ALLOWED_HOSTS = ['*']
+PLACEMENT_V1_AUDIO_URL = os.environ.get('PLACEMENT_V1_AUDIO_URL', '').strip()
 CHATGPT_OAUTH_ISSUER = os.environ.get('EASY_ENGLISH_OAUTH_ISSUER', '')
 CSRF_TRUSTED_ORIGINS = [CHATGPT_OAUTH_ISSUER.rstrip('/')] if CHATGPT_OAUTH_ISSUER else []
 
@@ -194,3 +195,5 @@ TELEGRAM_WEBHOOK_SECRET = os.environ.get(
 TELEGRAM_UPDATE_MODE = os.environ.get(
     'TELEGRAM_UPDATE_MODE', _telegram_env.get('TELEGRAM_UPDATE_MODE') or 'webhook',
 )
+
+GATEWAY_SECRET = os.environ.get("GATEWAY_SECRET", "")

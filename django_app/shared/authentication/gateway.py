@@ -1,4 +1,5 @@
 import uuid
+from django.utils.crypto import constant_time_compare
 import logging
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -15,7 +16,7 @@ class GatewayHeaderAuthentication(authentication.BaseAuthentication):
       - X-User-ID (required UUID or string ID like 'usr_01883aafb8b2')
       - X-User-Email (optional email string)
       - X-User-Role / X-User-Roles (optional role or comma-separated role list)
-      - X-Gateway-Secret (optional security header verifying gateway connection)
+      - X-Gateway-Secret (required when forwarding an identity)
     """
 
     def authenticate(self, request):
@@ -29,13 +30,11 @@ class GatewayHeaderAuthentication(authentication.BaseAuthentication):
         if not user_id_str or len(user_id_str) > 255 or any(c in user_id_str for c in ('\x00', '\n', '\r')):
             raise exceptions.AuthenticationFailed("Invalid user ID format in gateway header.")
 
-        # 1. Security Check: Validate optional Gateway Secret if configured
+        # 1. Verify the gateway connection before resolving the identity.
         gateway_secret = getattr(settings, 'GATEWAY_SECRET', None)
-        if gateway_secret:
-            incoming_secret = request.META.get('HTTP_X_GATEWAY_SECRET')
-            if incoming_secret != gateway_secret:
-                logger.warning("Rejected request with invalid X-Gateway-Secret header.")
-                raise exceptions.AuthenticationFailed("Untrusted gateway request: Invalid gateway secret.")
+        incoming_secret = request.META.get('HTTP_X_GATEWAY_SECRET', '')
+        if not gateway_secret or not constant_time_compare(incoming_secret, gateway_secret):
+            raise exceptions.AuthenticationFailed("Untrusted gateway request.")
 
         # 2. Resolve User ID: accept standard UUID or string IDs (e.g. usr_<hex>)
         is_uuid = False

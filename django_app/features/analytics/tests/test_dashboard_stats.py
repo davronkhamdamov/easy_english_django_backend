@@ -137,7 +137,7 @@ class DashboardStatsTests(TestCase):
         save_report('relative clauses', kind='grammar')
 
         progress = self.client.get('/api/v1/dashboard/overview/').data['skill_progress']
-        self.assertEqual(progress['vocabulary'], {'correct_context_answers': 0, 'words_used_correctly': 1})
+        self.assertEqual(progress['vocabulary'], {'learned_words': 1, 'correct_context_answers': 0, 'words_used_correctly': 1})
 
     def test_practice_submission_idempotency_key_prevents_duplicate_attempts(self):
         event_id = uuid.uuid4()

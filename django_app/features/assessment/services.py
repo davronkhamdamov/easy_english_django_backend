@@ -1,8 +1,7 @@
 from django_app.shared.utils import (
     academic_reading_raw_to_band,
     general_reading_raw_to_band,
-    listening_raw_to_band,
-    calculate_overall_band
+    listening_raw_to_band
 )
 from django_app.shared.ai import AIEngineClient
 
@@ -37,10 +36,10 @@ class AssessmentService:
             )
             band_score = eval_res.overall_band
             sub_scores = eval_res.sub_scores
-            feedback = eval_res.feedback
+            feedback = {**eval_res.feedback, 'strengths': eval_res.strengths}
             weakness_tags = eval_res.weaknesses
-            score = band_score * 10.0
-            accuracy_rate = (band_score / 9.0) * 100.0
+            score = band_score * 10.0 if band_score is not None else None
+            accuracy_rate = (band_score / 9.0) * 100.0 if band_score is not None else None
 
         elif module_type == 'speaking':
             audio_url = metadata.get('audio_url', '')
@@ -55,10 +54,10 @@ class AssessmentService:
             )
             band_score = eval_res.overall_band
             sub_scores = eval_res.sub_scores
-            feedback = eval_res.feedback
+            feedback = {**eval_res.feedback, 'strengths': eval_res.strengths}
             weakness_tags = eval_res.weaknesses
-            score = band_score * 10.0
-            accuracy_rate = (band_score / 9.0) * 100.0
+            score = band_score * 10.0 if band_score is not None else None
+            accuracy_rate = (band_score / 9.0) * 100.0 if band_score is not None else None
 
         elif module_type == 'grammar':
             total = len(user_answers)
@@ -93,6 +92,9 @@ class AssessmentService:
             'weakness_tags': weakness_tags,
             'metadata': metadata
         }
+
+        if score is None:
+            return result
 
         # Log practice attempt safely via PracticeAttemptService
         from django_app.features.practice.services import PracticeAttemptService

@@ -1,11 +1,11 @@
-from datetime import date, timedelta, datetime, time
+from datetime import date, timedelta, datetime, time, timezone as datetime_timezone
 from django.utils import timezone
 from unittest.mock import patch
 from rest_framework.test import APIClient
 from django_app.features.assessment.models import MockExamResultModel
-from django_app.features.practice.models import PracticeAttempt
+from django_app.features.practice.models import PracticeAttempt, PracticeContent
 from django_app.features.daily_quest.models import DailyQuestSchedule
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django_app.features.identity.models import User
 from django_app.features.daily_quest.models import DailyQuestRecord, UserStreak
 from django_app.features.daily_quest.services import DailyQuestService
@@ -93,6 +93,7 @@ class DailyQuestFeatureTests(TestCase):
         self.assertEqual(res['quest']['title'], 'Curated Reading Passage: AI in Education')
         self.assertEqual(res['quest']['target_id'], 'prc_rea_test')
 
+    @override_settings(GATEWAY_SECRET='test-gateway-secret')
     def test_calendar_and_schedule_api_endpoints(self):
         from rest_framework.test import APIClient
         client = APIClient()
@@ -104,6 +105,18 @@ class DailyQuestFeatureTests(TestCase):
         self.assertEqual(cal_res.data['month'], 11)
         self.assertEqual(len(cal_res.data['days']), 30)
 
+        for method, path in [
+            ('post', '/api/v1/daily-quest/schedule/'),
+            ('get', '/api/v1/daily-quest/day/?date=2026-11-15'),
+            ('delete', '/api/v1/daily-quest/schedule/2026-11-15/'),
+        ]:
+            self.assertEqual(getattr(client, method)(path).status_code, 401)
+            self.assertEqual(getattr(client, method)(
+                path, HTTP_X_USER_ID=str(self.user.pk), HTTP_X_USER_ROLES='student',
+                HTTP_X_GATEWAY_SECRET='test-gateway-secret',
+            ).status_code, 403)
+        client.credentials(HTTP_X_USER_ID=str(self.user.pk), HTTP_X_USER_ROLES='admin',
+                           HTTP_X_GATEWAY_SECRET='test-gateway-secret')
         # 2. Test schedule creation endpoint
         sched_res = client.post('/api/v1/daily-quest/schedule/', {
             'date': '2026-11-15',
@@ -233,12 +246,14 @@ class DailyQuestFeatureTests(TestCase):
                 self.assertTrue(refreshed['quest']['is_completed'])
                 self.assertFalse(PracticeAttempt.objects.filter(user=self.user).exists())
 
-    @patch('django_app.features.practice.content_store.PracticeContentStore.list_items')
-    def test_library_target_resolves_exact_item(self, items):
+    def test_library_target_resolves_exact_item(self):
         day = timezone.localdate()
         DailyQuestSchedule.objects.create(date=day, quest_type='reading', title='Library', target_id='chosen')
-        items.return_value = [{'id': 'chosen', 'module': 'reading', 'passage_text': 'Chosen passage',
-                               'questions': [{'id': 'chosen-q', 'prompt': 'Q', 'correctAnswer': 'yes'}]}]
+        PracticeContent.objects.create(
+            id='chosen', module='reading', title='Chosen', is_published=True,
+            payload={'passage_text': 'Chosen passage',
+                     'questions': [{'id': 'chosen-q', 'prompt': 'Q', 'correctAnswer': 'yes'}]},
+        )
         paper = DailyQuestService.resolve_paper(f'daily-quest-{day}')
         self.assertEqual(paper['sections'][0]['passages'][0]['content'], 'Chosen passage')
         self.assertEqual(paper['sections'][0]['passages'][0]['questions'][0]['id'], 'chosen-q')
@@ -272,3 +287,18 @@ class DailyQuestFeatureTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data, [])
         self.assertEqual(client.get('/api/v1/mock-exam/paper_academic_01/').status_code, 404)
+
+    def test_dashboard_and_quest_roll_over_at_utc_midnight(self):
+        client = APIClient()
+        client.force_authenticate(self.user)
+        for moment in (
+            datetime(2026, 12, 31, 23, 59, tzinfo=datetime_timezone.utc),
+            datetime(2027, 1, 1, 0, 1, tzinfo=datetime_timezone.utc),
+        ):
+            with self.subTest(moment=moment), patch('django.utils.timezone.now', return_value=moment):
+                dashboard = client.get('/api/v1/dashboard/overview/')
+                quest = client.get('/api/v1/daily-quest/today/')
+                self.assertEqual(dashboard.status_code, 200)
+                self.assertEqual(quest.status_code, 200)
+                self.assertEqual(dashboard.data['activity_year'], moment.year)
+                self.assertTrue(DailyQuestRecord.objects.filter(user=self.user, date=moment.date()).exists())

@@ -22,7 +22,8 @@ class SessionCreateSerializer(StrictSerializer):
             raise serializers.ValidationError('Select at least one vocabulary item or grammar topic.')
         for field, model in [('vocabulary_ids', WordBankItem), ('grammar_ids', GrammarTopicModel)]:
             ids = list(dict.fromkeys(data[field]))
-            if model.objects.filter(pk__in=ids).count() != len(ids):
+            queryset = WordBankItem.visible_to(self.context['user']) if model is WordBankItem else model.objects.all()
+            if queryset.filter(pk__in=ids).count() != len(ids):
                 raise serializers.ValidationError({field: 'One or more content IDs do not exist.'})
             data[field] = ids
         return data

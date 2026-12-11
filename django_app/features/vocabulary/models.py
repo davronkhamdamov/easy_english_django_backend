@@ -1,5 +1,8 @@
 import uuid
 from django.db import models
+from django.db.models.functions import Lower
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 from django.utils import timezone
 from django_app.features.identity.models import User
 
@@ -22,6 +25,11 @@ class VocabularyTestCategory(models.Model):
 
     def __str__(self):
         return self.title
+
+
+@receiver(pre_delete, sender='django_app.GrammarTopicModel')
+def unpublish_vocabulary_tests(sender, instance, using, **kwargs):
+    VocabularyTestCategory.objects.using(using).filter(lesson=instance).update(is_published=False)
 
 
 class VocabularyTestWord(models.Model):
@@ -64,6 +72,7 @@ class WordBankItem(models.Model):
     Comprehensive Word Bank vocabulary item.
     """
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, null=True, blank=True)
     word = models.CharField(max_length=100, db_index=True)
     phonetic = models.CharField(max_length=100, blank=True)
     cefr_level = models.CharField(max_length=10, default='B2')  # A1, A2, B1, B2, C1, C2
@@ -81,6 +90,16 @@ class WordBankItem(models.Model):
     class Meta:
         app_label = 'django_app'
         ordering = ['word', 'id']
+        constraints = [
+            models.UniqueConstraint(
+                Lower('word'), 'owner', condition=models.Q(owner__isnull=False),
+                name='unique_personal_wordbank_headword',
+            ),
+        ]
+
+    @classmethod
+    def visible_to(cls, user):
+        return cls.objects.filter(models.Q(owner__isnull=True) | models.Q(owner=user))
 
 
     def __str__(self):

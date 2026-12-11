@@ -69,7 +69,7 @@ class AIEngineClientTest(TestCase):
         mock_response.__enter__.return_value = mock_response
         mock_urlopen.return_value = mock_response
 
-        res = self.client.evaluate_speaking("usr_123", audio_url="http://audio.wav", prompt_type="part_2", request_id="req-s1")
+        res = self.client.evaluate_speaking("usr_123", transcript="Hello, today I will talk about...", prompt_type="part_2", request_id="req-s1")
 
         self.assertIsInstance(res, SpeakingEvaluationResult)
         self.assertEqual(res.overall_band, 7.0)
@@ -106,12 +106,21 @@ class AIEngineClientTest(TestCase):
         self.assertEqual(res.retention_rate, 0.88)
         self.assertEqual(res.weak_grammar_topics, ["Inversion"])
 
-    def test_graceful_fallback_when_ai_engine_offline(self):
-        # When base_url is unroutable, fallback should execute without unhandled crash
-        offline_client = AIEngineClient(base_url="http://127.0.0.1:59999")
-        res = offline_client.evaluate_writing("usr_test", "Essay text")
-        self.assertIsInstance(res, WritingEvaluationResult)
-        self.assertEqual(res.overall_band, 6.5)
+    @patch.object(AIEngineClient, '_make_request', side_effect=AIEngineUnavailable('Offline'))
+    def test_writing_outage_does_not_return_a_band_score(self, _request):
+        with self.assertRaises(AIEngineUnavailable):
+            self.client.evaluate_writing("usr_test", "Essay text")
+
+    @patch.object(AIEngineClient, '_make_request', return_value={
+        'strengths': ['Clear topic sentence'],
+        'grammar_corrections': ['Use a past tense verb'],
+    })
+    def test_engine_qualitative_writing_feedback_does_not_invent_a_band(self, request):
+        result = self.client.evaluate_writing("usr_test", "Essay text")
+        self.assertIsNone(result.overall_band)
+        self.assertEqual(result.strengths, ['Clear topic sentence'])
+        self.assertEqual(result.feedback['grammar_corrections'], ['Use a past tense verb'])
+        self.assertEqual(request.call_args.args[1]['essay_text'], 'Essay text')
 
     def test_architecture_no_direct_provider_sdks_in_services(self):
         """

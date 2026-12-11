@@ -14,7 +14,7 @@ class TestResultSerializer(serializers.ModelSerializer):
 
 class PlacementDiagnosticSubmissionSerializer(serializers.Serializer):
     session_id = serializers.CharField(required=False, default='')
-    target_band = serializers.FloatField(required=False, default=7.5)
+    target_band = serializers.FloatField(required=False, default=7.5, min_value=1, max_value=9)
     user_answers = serializers.DictField(
         child=serializers.IntegerField(),
         help_text="Map of question_id to selected_option_index"
@@ -86,10 +86,10 @@ class AssessmentResultSerializer(serializers.Serializer):
     """
     module_type = serializers.CharField()
     content_id = serializers.CharField()
-    score = serializers.FloatField()
+    score = serializers.FloatField(allow_null=True)
     max_score = serializers.FloatField()
-    accuracy_rate = serializers.FloatField()
-    band_score = serializers.FloatField()
+    accuracy_rate = serializers.FloatField(allow_null=True)
+    band_score = serializers.FloatField(allow_null=True)
     sub_scores = serializers.JSONField()
     feedback = serializers.JSONField()
     weakness_tags = serializers.ListField(child=serializers.CharField())

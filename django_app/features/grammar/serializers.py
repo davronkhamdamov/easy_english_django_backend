@@ -2,6 +2,20 @@ from rest_framework import serializers
 from .models import GrammarLessonCategoryModel, GrammarTopicModel, UserGrammarTopicProgress, GrammarMistakeHistory
 
 
+def exercises_with_ids(exercises):
+    used = set()
+    normalized = []
+    for index, exercise in enumerate(exercises or []):
+        if not isinstance(exercise, dict):
+            continue
+        exercise_id = str(exercise.get('id') or f'legacy-{index + 1}')
+        while exercise_id in used:
+            exercise_id += '-duplicate'
+        used.add(exercise_id)
+        normalized.append({**exercise, 'id': exercise_id})
+    return normalized
+
+
 class GrammarLessonCategorySerializer(serializers.ModelSerializer):
     class Meta:
         model = GrammarLessonCategoryModel
@@ -36,6 +50,11 @@ class GrammarTopicSerializer(serializers.ModelSerializer):
     exercises_data = serializers.JSONField(required=False, default=list)
     prerequisite_ids = serializers.JSONField(required=False, default=list)
 
+    def validate_exercises_data(self, exercises):
+        if not isinstance(exercises, list) or any(not isinstance(item, dict) for item in exercises):
+            raise serializers.ValidationError('Provide a list of exercise objects.')
+        return exercises_with_ids(exercises)
+
     def validate_type(self, value):
         if not GrammarLessonCategoryModel.objects.filter(id=value).exists():
             raise serializers.ValidationError('Choose an existing lesson category.')
@@ -58,7 +77,7 @@ class GrammarTopicSerializer(serializers.ModelSerializer):
         return obj.rules_data or []
 
     def get_exercises(self, obj):
-        return obj.exercises_data or []
+        return exercises_with_ids(obj.exercises_data)
 
     def create(self, validated_data):
         if not validated_data.get('id'):
@@ -109,7 +128,7 @@ class GrammarLessonSerializer(serializers.ModelSerializer):
         ]
 
     def get_exercises(self, obj):
-        return obj.exercises_data or []
+        return exercises_with_ids(obj.exercises_data)
 
 
 class GrammarEvaluationRequestSerializer(serializers.Serializer):

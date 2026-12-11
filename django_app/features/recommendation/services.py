@@ -386,7 +386,7 @@ class ContentRecommendationEngine:
             user=self.user, mastery_level__gte=3
         ).values_list('word_item_id', flat=True)
         
-        items = WordBankItem.objects.filter(cefr_level=cefr).exclude(id__in=mastered_ids)[:limit]
+        items = WordBankItem.objects.filter(cefr_level=cefr, owner__isnull=True).exclude(id__in=mastered_ids)[:limit]
         
         results = []
         for item in items:

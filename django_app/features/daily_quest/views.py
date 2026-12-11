@@ -1,3 +1,4 @@
+from django_app.shared.permissions import IsGatewayAdmin
 import calendar
 from datetime import date as dt_date, datetime
 from django.utils import timezone
@@ -165,7 +166,7 @@ class DailyQuestViewSet(viewsets.ViewSet):
     @swagger_auto_schema(
         operation_summary="Get daily quest details and solver users for a specific date"
     )
-    @action(detail=False, methods=['get'], permission_classes=[permissions.AllowAny])
+    @action(detail=False, methods=['get'], permission_classes=[IsGatewayAdmin])
     def day(self, request):
         date_str = request.query_params.get('date')
         if date_str:
@@ -244,7 +245,7 @@ class DailyQuestViewSet(viewsets.ViewSet):
     @swagger_auto_schema(
         operation_summary="Schedule or update a daily quest for a specific date"
     )
-    @action(detail=False, methods=['post'], permission_classes=[permissions.AllowAny])
+    @action(detail=False, methods=['post'], permission_classes=[IsGatewayAdmin])
     def schedule(self, request):
         data = request.data or {}
         date_str = data.get('date')
@@ -340,7 +341,7 @@ class DailyQuestViewSet(viewsets.ViewSet):
     @swagger_auto_schema(
         operation_summary="Reset/remove scheduled daily quest for a date to default alternating quest"
     )
-    @action(detail=False, methods=['delete'], url_path='schedule/(?P<date_str>[^/.]+)', permission_classes=[permissions.AllowAny])
+    @action(detail=False, methods=['delete'], url_path='schedule/(?P<date_str>[^/.]+)', permission_classes=[IsGatewayAdmin])
     def delete_schedule(self, request, date_str=None):
         if not date_str:
             return Response({'error': 'date is required'}, status=status.HTTP_400_BAD_REQUEST)

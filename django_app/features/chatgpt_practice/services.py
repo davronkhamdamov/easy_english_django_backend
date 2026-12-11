@@ -26,7 +26,7 @@ def vocabulary_content(word):
 def create_session(user, selection, delivery='manual'):
     content = [
         vocabulary_content(word)
-        for word in WordBankItem.objects.filter(pk__in=selection['vocabulary_ids']).order_by('id')
+        for word in WordBankItem.visible_to(user).filter(pk__in=selection['vocabulary_ids']).order_by('id')
     ]
     for topic in GrammarTopicModel.objects.filter(pk__in=selection['grammar_ids']).order_by('id'):
         content.append({
@@ -94,7 +94,7 @@ def create_sentence_session(user, word=None, selected_words=None):
         exercise = sentence_prompt(word)
     else:
         matching_words = (
-            WordBankItem.objects.annotate(normalized_word=Lower('word'))
+            WordBankItem.objects.filter(owner__isnull=True).annotate(normalized_word=Lower('word'))
             .filter(normalized_word__in=[label.lower() for label in selected_words])
             .order_by('pk')
         )
@@ -272,6 +272,11 @@ def import_report(user, session_id, report):
         if any(item['kind'] != 'vocabulary' or item_key(item) not in targets
                for item in report['items']):
             raise serializers.ValidationError({'items': 'Report only the target word for this Sentence Builder session.'})
+
+    word_ids = {item['content_id'] for item in report['items']
+                if item['kind'] == 'vocabulary' and item['content_id'] is not None}
+    if WordBankItem.visible_to(user).filter(pk__in=word_ids).count() != len(word_ids):
+        raise serializers.ValidationError({'items': 'One or more vocabulary items are unavailable.'})
 
     for item in report['items']:
         ChatGPTLearningState.objects.update_or_create(

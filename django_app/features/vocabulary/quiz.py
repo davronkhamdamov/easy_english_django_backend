@@ -87,7 +87,7 @@ class AdminVocabularyTestDetailSerializer(AdminVocabularyTestCategorySerializer)
 class VocabularyTestViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [permissions.AllowAny]
     pagination_class = None
-    queryset = VocabularyTestCategory.objects.filter(is_published=True).annotate(
+    queryset = VocabularyTestCategory.objects.filter(is_published=True, lesson__type='vocabulary').annotate(
         word_count=Count('words'),
     ).filter(word_count__gt=0)
 
