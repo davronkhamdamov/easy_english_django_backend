@@ -26,3 +26,7 @@ Run one polling worker per bot. The worker replies to a regular **Start** with d
 6. In the updated Flutter app, confirm that a nonmember sees the join screen and a linked channel member can reach the dashboard.
 
 One Telegram account can link to one Easy English account. The gate applies to the updated Flutter app.
+
+## App Review access
+
+Use a dedicated, non-admin account with a password on the Go gateway. Set `APP_REVIEW_USER_ID` to that account's gateway ID and `APP_REVIEW_ACCESS_UNTIL` to a timezone-qualified ISO 8601 timestamp in Django's environment. Restart Django to load the settings. This account can use the iOS **App Review sign-in** during the configured window without linking Telegram. Add the credentials to the version's App Review Information in App Store Connect. Disable the review account and remove these settings when review access is no longer needed.

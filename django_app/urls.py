@@ -81,6 +81,7 @@ urlpatterns = [
     path("api/v1/telegram-membership/", include("django_app.features.identity.telegram_membership")),
     path('api/v1/vocabulary/', include(vocabulary_test_urls)),
     path('api/v1/chatgpt-practice/', include('django_app.features.chatgpt_practice.urls')),
+    path('api/v1/feedback/', include('django_app.features.feedback.urls')),
     path('api/v1/practice/content', PracticeContentView.as_view(), name='practice-content-collection-noslash'),
     path('api/v1/practice/content/', PracticeContentView.as_view(), name='practice-content-collection'),
     path('api/v1/practice/content/<str:item_id>', PracticeContentDetailView.as_view(), name='practice-content-detail-noslash'),

@@ -78,6 +78,7 @@ from django_app.features.daily_quest.models import (
     UserStreak,
     DailyQuestSchedule,
 )
+from django_app.features.feedback.models import FeedbackSubmission
 
 __all__ = [
     'User',
@@ -85,6 +86,7 @@ __all__ = [
     'DailyQuestRecord',
     'UserStreak',
     'DailyQuestSchedule',
+    'FeedbackSubmission',
     'WordBankItem',
     'VocabularyMastery',
     'VocabularyKnowledgeNode',

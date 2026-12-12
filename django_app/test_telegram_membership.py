@@ -83,6 +83,20 @@ class TelegramMembershipTests(APITestCase):
         self.client.force_authenticate(None)
         self.assertEqual(self.client.get(self.membership).status_code, 401)
 
+    def test_app_review_access_requires_the_configured_gateway_identity_and_deadline(self):
+        review_id = str(self.user.pk)
+        tomorrow = timezone.now() + timedelta(days=1)
+        with override_settings(APP_REVIEW_USER_ID=review_id, APP_REVIEW_ACCESS_UNTIL=tomorrow):
+            self.assertFalse(self.client.get(self.membership).data['allowed'])
+            self.client.force_authenticate(self.user, token={'gateway_user_id': 'other-account'})
+            self.assertFalse(self.client.get(self.membership).data['allowed'])
+            self.client.force_authenticate(self.user, token={'gateway_user_id': review_id})
+            self.assertEqual(self.client.get(self.membership).data, {'allowed': True})
+            self.assertEqual(self.client.post(self.membership).data, {'allowed': True})
+
+        with override_settings(APP_REVIEW_USER_ID=review_id, APP_REVIEW_ACCESS_UNTIL=timezone.now()):
+            self.assertFalse(self.client.get(self.membership).data['allowed'])
+
     @override_settings(TELEGRAM_MEMBERSHIP_REQUIRED=False)
     def test_disabled_gate_allows_access_without_telegram(self):
         self.assertEqual(self.client.get(self.membership).data, {'allowed': True})

@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 from dotenv import dotenv_values
+from django.utils.dateparse import parse_datetime
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -10,7 +11,14 @@ SECRET_KEY = os.environ.get('SECRET_KEY', 'django-insecure-easy-ielts-refactored
 
 DEBUG = os.environ.get('DEBUG', 'True').lower() in ('true', '1', 'yes')
 
-ALLOWED_HOSTS = ['*']
+ALLOWED_HOSTS = [
+    host.strip() for host in os.environ.get('DJANGO_ALLOWED_HOSTS', '*').split(',')
+    if host.strip()
+]
+if os.environ.get('DJANGO_HTTPS_PROXY', '').lower() in ('true', '1'):
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
 PLACEMENT_V1_AUDIO_URL = os.environ.get('PLACEMENT_V1_AUDIO_URL', '').strip()
 CHATGPT_OAUTH_ISSUER = os.environ.get('EASY_ENGLISH_OAUTH_ISSUER', '')
 CSRF_TRUSTED_ORIGINS = [CHATGPT_OAUTH_ISSUER.rstrip('/')] if CHATGPT_OAUTH_ISSUER else []
@@ -195,5 +203,14 @@ TELEGRAM_WEBHOOK_SECRET = os.environ.get(
 TELEGRAM_UPDATE_MODE = os.environ.get(
     'TELEGRAM_UPDATE_MODE', _telegram_env.get('TELEGRAM_UPDATE_MODE') or 'webhook',
 )
+APP_REVIEW_USER_ID = os.environ.get(
+    'APP_REVIEW_USER_ID', _telegram_env.get('APP_REVIEW_USER_ID') or '',
+).strip()
+try:
+    APP_REVIEW_ACCESS_UNTIL = parse_datetime(os.environ.get(
+        'APP_REVIEW_ACCESS_UNTIL', _telegram_env.get('APP_REVIEW_ACCESS_UNTIL') or '',
+    ))
+except ValueError:
+    APP_REVIEW_ACCESS_UNTIL = None
 
 GATEWAY_SECRET = os.environ.get("GATEWAY_SECRET", "")

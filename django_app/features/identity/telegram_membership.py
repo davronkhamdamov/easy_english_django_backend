@@ -60,6 +60,16 @@ def telegram_ready():
 def membership(request):
     if not settings.TELEGRAM_MEMBERSHIP_REQUIRED:
         return Response({'allowed': True})
+    review_until = settings.APP_REVIEW_ACCESS_UNTIL
+    if (
+        settings.APP_REVIEW_USER_ID
+        and review_until is not None
+        and timezone.is_aware(review_until)
+        and timezone.now() < review_until
+        and isinstance(request.auth, dict)
+        and request.auth.get('gateway_user_id') == settings.APP_REVIEW_USER_ID
+    ):
+        return Response({'allowed': True})
     if not telegram_ready():
         return Response({'detail': 'Telegram verification is unavailable.'}, status=503)
 
