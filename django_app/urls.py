@@ -5,6 +5,7 @@ Aggregates routes from feature-first packages.
 
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
+from django_app.features.grammar.breakdown_views import AdminGrammarBreakdownViewSet, PublishedGrammarBreakdownViewSet
 from django_app.features.vocabulary import quiz_urls as vocabulary_test_urls
 from django_app.shared.account_deletion import delete_gateway_account
 from .views import (
@@ -43,6 +44,8 @@ router.register(r'wordbank', WordBankViewSet, basename='wordbank')
 router.register(r'vocabulary', VocabularyMasteryViewSet, basename='vocabulary')
 
 # Grammar
+router.register(r'grammar/admin/breakdowns', AdminGrammarBreakdownViewSet, basename='admin-grammar-breakdowns')
+router.register(r'grammar/breakdowns', PublishedGrammarBreakdownViewSet, basename='published-grammar-breakdowns')
 router.register(r'grammar/topics', GrammarTopicViewSet, basename='grammar-topics')
 router.register(r'grammar/categories', GrammarLessonCategoryViewSet, basename='grammar-categories')
 router.register(r'grammar/exercise', GrammarExerciseViewSet, basename='grammar-exercise')

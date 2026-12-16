@@ -93,3 +93,48 @@ class UserGrammarTopicProgress(models.Model):
 
     def __str__(self):
         return f"{self.user.username} - {self.topic.title} ({self.status})"
+
+
+class GrammarBreakdown(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = 'draft', 'Draft'
+        PUBLISHED = 'published', 'Published'
+        ARCHIVED = 'archived', 'Archived'
+
+    id = models.SlugField(max_length=64, primary_key=True)
+    title = models.CharField(max_length=200)
+    topic = models.CharField(max_length=120, db_index=True, blank=True)
+    tense = models.CharField(max_length=64, db_index=True, blank=True)
+    cefr_level = models.CharField(max_length=2, db_index=True, blank=True)
+    draft = models.JSONField()
+    status = models.CharField(max_length=9, choices=Status.choices, default=Status.DRAFT, db_index=True)
+    version = models.PositiveIntegerField(default=1)
+    published_version = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-updated_at', 'id']
+
+
+class GrammarBreakdownRevision(models.Model):
+    breakdown = models.ForeignKey(GrammarBreakdown, on_delete=models.CASCADE, related_name='revisions')
+    version = models.PositiveIntegerField()
+    content = models.JSONField()
+    published_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['breakdown', 'version'], name='grammar_breakdown_version_unique'),
+        ]
+
+
+class GrammarLessonBreakdown(models.Model):
+    lesson = models.ForeignKey(GrammarTopicModel, on_delete=models.CASCADE, related_name='grammar_references')
+    breakdown = models.ForeignKey(GrammarBreakdown, on_delete=models.PROTECT, related_name='lesson_references')
+    revision = models.ForeignKey(GrammarBreakdownRevision, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['lesson', 'breakdown'], name='grammar_lesson_breakdown_unique'),
+        ]

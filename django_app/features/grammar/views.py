@@ -1,10 +1,15 @@
-from django_app.shared.permissions import GatewayAdminOrReadOnly
+from django_app.shared.permissions import GatewayAdminOrReadOnly, IsGatewayAdmin
 from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.utils import timezone
 from django.db import transaction
 from django.db.models import OuterRef, Subquery
+from django.shortcuts import get_object_or_404
+from drf_yasg.utils import swagger_auto_schema
+
+from .breakdown_serializers import LessonGrammarPreviewSerializer, LessonGrammarSerializer
+from .breakdown_services import lesson_grammar_payload
 
 from .models import GrammarLessonCategoryModel, GrammarTopicModel, UserGrammarTopicProgress, GrammarMistakeHistory
 from .serializers import (
@@ -93,6 +98,25 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
         if self.request.query_params.get('paginate') == 'false':
             return None
         return super().paginate_queryset(queryset)
+
+    @swagger_auto_schema(responses={200: LessonGrammarSerializer})
+    @action(detail=True, methods=['get'], url_path='grammar-breakdowns')
+    def grammar_breakdowns(self, request, **kwargs):
+        lesson = self.get_object()
+        return Response(lesson_grammar_payload(lesson.markdown_content, lesson.pk))
+
+    @swagger_auto_schema(request_body=LessonGrammarPreviewSerializer, responses={200: LessonGrammarSerializer})
+    @action(detail=False, methods=['post'], url_path='preview-grammar', permission_classes=[IsGatewayAdmin])
+    def preview_grammar(self, request):
+        serializer = LessonGrammarPreviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        lesson_id = data.get('lesson_id')
+        if lesson_id:
+            get_object_or_404(GrammarTopicModel, pk=lesson_id)
+        return Response(lesson_grammar_payload(
+            data['markdown_content'], lesson_id, preview=True, refresh=data['refresh'],
+        ))
 
     @action(detail=False, methods=['get'])
     def recommendations(self, request):

@@ -173,3 +173,14 @@ Indefinite articles refer to **non-specific singular countable nouns**.
 - [x] Avoid using `the` with general abstract nouns (`education`, `science`).
 - [ ] Practice topic in [badge:primary:Grammar Exercise Screen].
 ```
+
+## Interactive grammar breakdowns
+
+Use **Insert Grammar Breakdown** in the admin lesson editor to embed a published sentence example. The compact block links to the full breakdown.
+
+```markdown
+:::grammar{id="grammar_present_perfect_example" mode="compact"}
+:::
+```
+
+See the [grammar breakdown publishing guide and Flutter API contract](docs/grammar-breakdowns.md).
