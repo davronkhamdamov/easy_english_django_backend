@@ -2,6 +2,7 @@ import uuid
 from urllib.parse import urlsplit
 from django.db import transaction
 from django.conf import settings
+from django.http import Http404
 from django.utils import timezone
 from rest_framework import viewsets, permissions, status
 from rest_framework.exceptions import ValidationError
@@ -19,10 +20,23 @@ from .serializers import (
     AssessmentSubmissionSerializer, AssessmentResultSerializer
 )
 from .services import AssessmentService
+from .store import (
+    attach_paper_children,
+    create_user_result,
+    get_mock_paper,
+    get_or_create_profile,
+    get_user_result,
+    list_mock_papers,
+    list_user_results,
+    published_practice_contents,
+    reading_lessons,
+    save_mock_result,
+    save_profile,
+    using_graph,
+)
 from django_app.shared.ai import AIEngineError
+from django_app.shared.graph_views import GraphModelViewSet
 from django_app.shared.permissions import IsGatewayAdmin
-from django_app.features.identity.models import StudentProfile
-from django_app.features.practice.models import PracticeContent
 from django_app.shared.utils import (
     academic_reading_raw_to_band,
     general_reading_raw_to_band,
@@ -31,17 +45,39 @@ from django_app.shared.utils import (
 )
 
 
-class TestResultViewSet(viewsets.ModelViewSet):
+class TestResultViewSet(GraphModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = TestResultSerializer
+    queryset = TestResult.objects.all()
 
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
+            if self.graph_enabled():
+                return []
             return TestResult.objects.none()
+        if self.graph_enabled():
+            return list_user_results(TestResult, self.request.user)
         return TestResult.objects.filter(user=self.request.user).order_by('-created_at')
 
+    def get_object(self):
+        if not self.graph_enabled():
+            return super().get_object()
+        lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
+        pk = self.kwargs[lookup_url_kwarg]
+        try:
+            instance = get_user_result(TestResult, self.request.user, pk)
+        except TestResult.DoesNotExist:
+            raise Http404
+        self.check_object_permissions(self.request, instance)
+        return instance
+
     def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
+        if not self.graph_enabled():
+            serializer.save(user=self.request.user)
+            return
+        serializer.instance = create_user_result(
+            TestResult, self.request.user, **dict(serializer.validated_data)
+        )
 
 
 # Keep this versioned catalog and its grading key together. Options are zero-indexed.
@@ -68,17 +104,46 @@ PLACEMENT_V1 = (
 )
 
 
-class PlacementDiagnosticViewSet(viewsets.ModelViewSet):
+class PlacementDiagnosticViewSet(GraphModelViewSet):
     """
     Handles submitting placement diagnostic answers and calculating band scores & personalized study plan.
     """
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = PlacementDiagnosticResultSerializer
+    queryset = PlacementDiagnosticResult.objects.all()
 
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
+            if self.graph_enabled():
+                return []
             return PlacementDiagnosticResult.objects.none()
+        if self.graph_enabled():
+            return list_user_results(PlacementDiagnosticResult, self.request.user)
         return PlacementDiagnosticResult.objects.filter(user=self.request.user).order_by('-created_at')
+
+    def get_object(self):
+        if not self.graph_enabled():
+            return super().get_object()
+        lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
+        pk = self.kwargs[lookup_url_kwarg]
+        try:
+            instance = get_user_result(
+                PlacementDiagnosticResult, self.request.user, pk
+            )
+        except PlacementDiagnosticResult.DoesNotExist:
+            raise Http404
+        self.check_object_permissions(self.request, instance)
+        return instance
+
+    def perform_create(self, serializer):
+        if not self.graph_enabled():
+            serializer.save()
+            return
+        serializer.instance = create_user_result(
+            PlacementDiagnosticResult,
+            self.request.user,
+            **dict(serializer.validated_data),
+        )
 
     @staticmethod
     def catalog():
@@ -200,14 +265,17 @@ class PlacementDiagnosticViewSet(viewsets.ModelViewSet):
             f'Week {est_weeks}: Achieve consistent Band {target_band} in mock exams',
         ]
 
-        profile, _ = StudentProfile.objects.get_or_create(user=request.user)
-        profile.current_level = level_str
-        profile.daily_goal_minutes = daily_mins
-        profile.target_overall_band = target_band
-        profile.save()
+        profile, _ = get_or_create_profile(request.user)
+        save_profile(
+            profile,
+            current_level=level_str,
+            daily_goal_minutes=daily_mins,
+            target_overall_band=target_band,
+        )
 
-        result = PlacementDiagnosticResult.objects.create(
-            user=request.user,
+        result = create_user_result(
+            PlacementDiagnosticResult,
+            request.user,
             overall_band=overall_band,
             grammar_band=grammar_band,
             vocabulary_band=vocab_band,
@@ -239,13 +307,48 @@ class PlacementDiagnosticViewSet(viewsets.ModelViewSet):
         return Response(payload, status=status.HTTP_201_CREATED)
 
 
-class MockExamViewSet(viewsets.ModelViewSet):
+class MockExamViewSet(GraphModelViewSet):
     """
     Manages fetching mock exam papers, section details, and processing test submissions.
     """
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = MockExamPaperSerializer
     queryset = MockExamPaperModel.objects.all()
+
+    def get_queryset(self):
+        if not self.graph_enabled():
+            return super().get_queryset()
+        if getattr(self, 'swagger_fake_view', False):
+            return []
+        return list_mock_papers()
+
+    def get_object(self):
+        if not self.graph_enabled():
+            return super().get_object()
+        return attach_paper_children(super().get_object())
+
+    def perform_create(self, serializer):
+        super().perform_create(serializer)
+        if self.graph_enabled():
+            attach_paper_children(serializer.instance)
+
+    def perform_update(self, serializer):
+        super().perform_update(serializer)
+        if self.graph_enabled():
+            attach_paper_children(serializer.instance)
+
+    def update(self, request, *args, **kwargs):
+        if not self.graph_enabled():
+            return super().update(request, *args, **kwargs)
+        # UpdateModelMixin clears the prefetch cache after perform_update, which
+        # would drop the graph-loaded sections/questions before serialization.
+        partial = kwargs.pop('partial', False)
+        instance = self.get_object()
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+        attach_paper_children(serializer.instance)
+        return Response(serializer.data)
 
     def get_permissions(self):
         if self.action in {'create', 'update', 'partial_update', 'destroy'}:
@@ -273,7 +376,7 @@ class MockExamViewSet(viewsets.ModelViewSet):
 
     @staticmethod
     def _practice_papers(exam_type='academic', module=None):
-        items = [item.as_payload() for item in PracticeContent.objects.filter(is_published=True)]
+        items = [item.as_payload() for item in published_practice_contents()]
         grouped = {}
         supported_modules = {'reading', 'listening', 'writing', 'speaking'}
         for item in items:
@@ -373,10 +476,8 @@ class MockExamViewSet(viewsets.ModelViewSet):
     @staticmethod
     def _reading_lesson_papers(exam_type='academic'):
         """Expose persisted reading lessons, including their passage text, as tests."""
-        from django_app.features.reading.models import ReadingLessonModel
-
         papers = []
-        for lesson in ReadingLessonModel.objects.all().order_by('created_at'):
+        for lesson in reading_lessons():
             questions = []
             raw_questions = lesson.questions_data if isinstance(lesson.questions_data, list) else []
             for index, question in enumerate(raw_questions, 1):
@@ -445,6 +546,9 @@ class MockExamViewSet(viewsets.ModelViewSet):
         paper_id = kwargs.get(self.lookup_field, kwargs.get('pk'))
         exam_type = request.query_params.get('exam_type', 'academic').lower()
         if str(paper_id).startswith('daily-quest-'):
+            if using_graph():
+                # Daily quest assignment/resolution is still ORM-only.
+                return Response({'detail': 'Daily quest content is unavailable.'}, status=404)
             from django_app.features.daily_quest.services import DailyQuestService
             paper = DailyQuestService.resolve_paper(paper_id)
             if paper is None:
@@ -506,7 +610,7 @@ class MockExamViewSet(viewsets.ModelViewSet):
     def list_papers(self, request):
         exam_type = request.query_params.get('exam_type', 'academic').lower()
         module = request.query_params.get('module', '').lower()
-        papers = MockExamPaperModel.objects.filter(exam_type__iexact=exam_type)
+        papers = list_mock_papers(exam_type=exam_type)
         serialized_papers = MockExamPaperSerializer(papers, many=True).data
         available = list(serialized_papers)
         available.extend(self._practice_papers(exam_type, module or None))
@@ -535,7 +639,7 @@ class MockExamViewSet(viewsets.ModelViewSet):
         user_answers = data['user_answers']
         time_taken = data.get('time_taken_seconds', 0)
 
-        paper = MockExamPaperModel.objects.filter(pk=exam_paper_id).first()
+        paper = get_mock_paper(exam_paper_id)
         if paper:
             paper_data = MockExamPaperSerializer(paper).data
         else:
@@ -545,8 +649,12 @@ class MockExamViewSet(viewsets.ModelViewSet):
                 paper_data = next((p for p in self._reading_lesson_papers(exam_type)
                                    if p['id'] == exam_paper_id), None)
         if exam_paper_id.startswith('daily-quest-'):
-            from django_app.features.daily_quest.services import DailyQuestService
-            paper_data = DailyQuestService.resolve_paper(exam_paper_id)
+            if using_graph():
+                # Daily quest assignment/resolution is still ORM-only.
+                paper_data = None
+            else:
+                from django_app.features.daily_quest.services import DailyQuestService
+                paper_data = DailyQuestService.resolve_paper(exam_paper_id)
         if paper_data is None:
             raise ValidationError({'exam_paper_id': 'Test content is unavailable.'})
         question_rows = []
@@ -631,16 +739,9 @@ class MockExamViewSet(viewsets.ModelViewSet):
                 'writing_speaking_status': 'pending_manual_or_ai_evaluation',
             }
         )
-        if client_event_id:
-            result, created = MockExamResultModel.objects.get_or_create(
-                user=request.user, client_event_id=client_event_id,
-                defaults=result_values,
-            )
-        else:
-            result = MockExamResultModel.objects.create(
-                user=request.user, client_event_id=None, **result_values
-            )
-            created = True
+        result, created = save_mock_result(
+            request.user, client_event_id, result_values
+        )
 
         if not created:
             return Response(MockExamResultSerializer(result).data, status=status.HTTP_200_OK)
@@ -648,8 +749,9 @@ class MockExamViewSet(viewsets.ModelViewSet):
         from django_app.features.analytics.services import AnalyticsService
         AnalyticsService.schedule_daily_summary(request.user.pk, timezone.localdate())
 
-        from django_app.features.daily_quest.services import DailyQuestService
-        DailyQuestService.complete_daily_quest(request.user)
+        if not using_graph():
+            from django_app.features.daily_quest.services import DailyQuestService
+            DailyQuestService.complete_daily_quest(request.user)
 
         return Response(MockExamResultSerializer(result).data, status=status.HTTP_201_CREATED)
 
@@ -663,8 +765,24 @@ class MockExamResultViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
+            if using_graph():
+                return []
             return MockExamResultModel.objects.none()
+        if using_graph():
+            return list_user_results(MockExamResultModel, self.request.user)
         return MockExamResultModel.objects.filter(user=self.request.user).order_by('-created_at')
+
+    def get_object(self):
+        if not using_graph():
+            return super().get_object()
+        lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
+        pk = self.kwargs[lookup_url_kwarg]
+        try:
+            instance = get_user_result(MockExamResultModel, self.request.user, pk)
+        except MockExamResultModel.DoesNotExist:
+            raise Http404
+        self.check_object_permissions(self.request, instance)
+        return instance
 
 
 class AssessmentEngineViewSet(viewsets.ViewSet):

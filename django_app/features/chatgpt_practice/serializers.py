@@ -2,6 +2,7 @@ from rest_framework import serializers
 
 from django_app.features.grammar.models import GrammarTopicModel
 from django_app.features.vocabulary.models import WordBankItem
+from . import store
 
 
 class StrictSerializer(serializers.Serializer):
@@ -20,12 +21,23 @@ class SessionCreateSerializer(StrictSerializer):
     def validate(self, data):
         if not data['vocabulary_ids'] and not data['grammar_ids']:
             raise serializers.ValidationError('Select at least one vocabulary item or grammar topic.')
-        for field, model in [('vocabulary_ids', WordBankItem), ('grammar_ids', GrammarTopicModel)]:
-            ids = list(dict.fromkeys(data[field]))
-            queryset = WordBankItem.visible_to(self.context['user']) if model is WordBankItem else model.objects.all()
-            if queryset.filter(pk__in=ids).count() != len(ids):
-                raise serializers.ValidationError({field: 'One or more content IDs do not exist.'})
-            data[field] = ids
+        if store.using_graph():
+            for field in ('vocabulary_ids', 'grammar_ids'):
+                ids = list(dict.fromkeys(data[field]))
+                if field == 'vocabulary_ids':
+                    exists = store.visible_vocabulary_count(self.context['user'], ids) == len(ids)
+                else:
+                    exists = store.grammar_topics_exist(ids)
+                if not exists:
+                    raise serializers.ValidationError({field: 'One or more content IDs do not exist.'})
+                data[field] = ids
+        else:
+            for field, model in [('vocabulary_ids', WordBankItem), ('grammar_ids', GrammarTopicModel)]:
+                ids = list(dict.fromkeys(data[field]))
+                queryset = WordBankItem.visible_to(self.context['user']) if model is WordBankItem else model.objects.all()
+                if queryset.filter(pk__in=ids).count() != len(ids):
+                    raise serializers.ValidationError({field: 'One or more content IDs do not exist.'})
+                data[field] = ids
         return data
 
 
@@ -76,7 +88,15 @@ class ReportItemSerializer(StrictSerializer):
             model = WordBankItem if data['kind'] == 'vocabulary' else GrammarTopicModel
             if data['kind'] == 'vocabulary':
                 content_id = str(serializers.UUIDField().run_validation(content_id))
-            if not model.objects.filter(pk=content_id).exists():
+            if store.using_graph():
+                exists = (
+                    store.vocabulary_exists(content_id)
+                    if data['kind'] == 'vocabulary'
+                    else store.grammar_topic_exists(content_id)
+                )
+            else:
+                exists = model.objects.filter(pk=content_id).exists()
+            if not exists:
                 raise serializers.ValidationError({'content_id': 'Content ID does not exist for this kind.'})
             data['content_id'] = content_id
         return data

@@ -5,11 +5,28 @@ from rest_framework.decorators import action
 from django.utils import timezone
 from django.db import transaction
 from django.db.models import OuterRef, Subquery
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from drf_yasg.utils import swagger_auto_schema
 
+from django_app.shared.graph_repository import GraphRepository
+from django_app.shared.graph_views import GraphModelViewSet
+
 from .breakdown_serializers import LessonGrammarPreviewSerializer, LessonGrammarSerializer
 from .breakdown_services import lesson_grammar_payload
+from .store import (
+    category_has_topics,
+    delete_topic_graph,
+    get_or_create_mistake,
+    get_or_create_topic_progress,
+    get_topic_progress,
+    list_topics_graph,
+    save_topic_progress,
+    topic_exists,
+    unresolved_mistake_count,
+    using_graph,
+    weak_topic_progress,
+)
 
 from .models import GrammarLessonCategoryModel, GrammarTopicModel, UserGrammarTopicProgress, GrammarMistakeHistory
 from .serializers import (
@@ -22,7 +39,7 @@ from .serializers import (
 from django_app.features.analytics.services import AnalyticsService
 
 
-class GrammarLessonCategoryViewSet(viewsets.ModelViewSet):
+class GrammarLessonCategoryViewSet(GraphModelViewSet):
     queryset = GrammarLessonCategoryModel.objects.all()
     serializer_class = GrammarLessonCategorySerializer
     permission_classes = [GatewayAdminOrReadOnly]
@@ -32,20 +49,28 @@ class GrammarLessonCategoryViewSet(viewsets.ModelViewSet):
             return None
         return super().paginate_queryset(queryset)
 
+    def perform_create(self, serializer):
+        if self.graph_enabled():
+            # The serializer assigns the slug primary key itself.
+            serializer.save()
+            return
+        return super().perform_create(serializer)
+
     def destroy(self, request, *args, **kwargs):
         category = self.get_object()
-        if GrammarTopicModel.objects.filter(type=category.id).exists():
+        if category_has_topics(category.id):
             return Response({'detail': 'Move or delete lessons in this category first.'}, status=status.HTTP_409_CONFLICT)
         return super().destroy(request, *args, **kwargs)
 
 
-class GrammarTopicViewSet(viewsets.ModelViewSet):
+class GrammarTopicViewSet(GraphModelViewSet):
     """
     Grammar Topics ViewSet supporting full CRUD for administrators,
     rich articles for DSRichMarkdown, and weak topic recommendations.
     """
     permission_classes = [GatewayAdminOrReadOnly]
     serializer_class = GrammarTopicSerializer
+    queryset = GrammarTopicModel.objects.all()
 
     def get_serializer_class(self):
         if self.action == 'list' and self.request.query_params.get('summary') == 'true':
@@ -58,12 +83,31 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
         context = super().get_serializer_context()
         if (self.action == 'list' and self.request.user.is_authenticated
                 and self.request.query_params.get('summary') == 'true'):
-            from django_app.features.chatgpt_practice.services import grammar_progress_by_topic
+            if self.graph_enabled():
+                from .store import grammar_progress_by_topic_graph
 
-            context['chatgpt_progress'] = grammar_progress_by_topic(self.request.user)
+                context['chatgpt_progress'] = grammar_progress_by_topic_graph(self.request.user)
+            else:
+                from django_app.features.chatgpt_practice.services import grammar_progress_by_topic
+
+                context['chatgpt_progress'] = grammar_progress_by_topic(self.request.user)
         return context
 
     def get_queryset(self):
+        if self.graph_enabled():
+            if getattr(self, 'swagger_fake_view', False):
+                return []
+            return list_topics_graph(
+                cefr_level=self.request.query_params.get('cefr_level'),
+                category=self.request.query_params.get('category'),
+                lesson_type=self.request.query_params.get('type'),
+                search=self.request.query_params.get('search'),
+                user=self.request.user,
+                annotate_progress=(
+                    self.action == 'list'
+                    and getattr(self.request.user, 'is_authenticated', False)
+                ),
+            )
         from django.db.models import Q
         qs = GrammarTopicModel.objects.all().order_by('order_index', 'title')
         cefr = self.request.query_params.get('cefr_level')
@@ -99,6 +143,25 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
             return None
         return super().paginate_queryset(queryset)
 
+    def perform_create(self, serializer):
+        if self.graph_enabled():
+            # GrammarTopicSerializer assigns the auto ID and saves bindings.
+            serializer.save()
+            return
+        return super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        if self.graph_enabled():
+            serializer.save()
+            return
+        return super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        if self.graph_enabled():
+            delete_topic_graph(instance)
+            return
+        return super().perform_destroy(instance)
+
     @swagger_auto_schema(responses={200: LessonGrammarSerializer})
     @action(detail=True, methods=['get'], url_path='grammar-breakdowns')
     def grammar_breakdowns(self, request, **kwargs):
@@ -113,7 +176,11 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
         data = serializer.validated_data
         lesson_id = data.get('lesson_id')
         if lesson_id:
-            get_object_or_404(GrammarTopicModel, pk=lesson_id)
+            if self.graph_enabled():
+                if not topic_exists(lesson_id):
+                    raise Http404
+            else:
+                get_object_or_404(GrammarTopicModel, pk=lesson_id)
         return Response(lesson_grammar_payload(
             data['markdown_content'], lesson_id, preview=True, refresh=data['refresh'],
         ))
@@ -123,6 +190,22 @@ class GrammarTopicViewSet(viewsets.ModelViewSet):
         """
         Retrieves weak topic recommendations based on low mastery & mistake occurrences.
         """
+        if self.graph_enabled():
+            results = []
+            for p in weak_topic_progress(request.user):
+                data = GrammarTopicSummarySerializer(p.topic).data
+                data['mastery_percentage'] = p.mastery_percentage
+                data['status'] = p.status
+                results.append(data)
+            primary_focus = results[0]['title'] if results else 'Conditionals (2nd, 3rd & Mixed)'
+            mistake_count = unresolved_mistake_count(request.user)
+            return Response({
+                'status': 'success',
+                'weak_topics': results,
+                'primary_focus_topic': primary_focus,
+                'recommendation_reason': 'Identified low accuracy rating (<70%) and elevated mistake occurrence count.',
+                'total_mistakes_tracked': mistake_count,
+            })
         user_progress = UserGrammarTopicProgress.objects.filter(user=request.user)
         weak_topics = user_progress.filter(mastery_percentage__lt=70.0).select_related('topic')
         
@@ -204,7 +287,7 @@ class GrammarEvaluationViewSet(viewsets.ViewSet):
         eval_result = self._analyze_sentence(user_sentence, target_word)
 
         if not eval_result['is_correct']:
-            GrammarMistakeHistory.objects.get_or_create(
+            get_or_create_mistake(
                 user=request.user,
                 category=eval_result['error_type'],
                 original_text=user_sentence,
@@ -371,13 +454,17 @@ class GrammarExerciseViewSet(viewsets.ViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     @action(detail=False, methods=['post'], url_path='submit')
-    @transaction.atomic
     def submit_exercise(self, request):
         serializer = GrammarExerciseSubmissionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if using_graph():
+            return self._submit_exercise_graph(request, serializer.validated_data)
+        with transaction.atomic():
+            return self._submit_exercise_orm(request, serializer.validated_data)
 
-        topic_id = serializer.validated_data['topic_id']
-        answers = serializer.validated_data['answers']
+    def _submit_exercise_orm(self, request, validated_data):
+        topic_id = validated_data['topic_id']
+        answers = validated_data['answers']
 
         topic = GrammarTopicModel.objects.select_for_update().filter(id=topic_id).first()
         if not topic:
@@ -391,7 +478,7 @@ class GrammarExerciseViewSet(viewsets.ViewSet):
 
         activity, created = AnalyticsService.record_completed_activity(
             request.user, 'exercise_completed', 'grammar',
-            serializer.validated_data.get('time_spent_seconds', 0),
+            validated_data.get('time_spent_seconds', 0),
             request.headers.get('Idempotency-Key'),
         )
         if not created:
@@ -464,18 +551,134 @@ class GrammarExerciseViewSet(viewsets.ViewSet):
             'message': 'Exercise submission logged, topic mastery recalculated, and mistake records updated successfully.'
         })
 
+    def _submit_exercise_graph(self, request, validated_data):
+        topic_id = validated_data['topic_id']
+        answers = validated_data['answers']
 
-class GrammarMistakeViewSet(viewsets.ModelViewSet):
+        try:
+            topic = GraphRepository(GrammarTopicModel).get_by_pk(topic_id)
+        except GrammarTopicModel.DoesNotExist:
+            return Response({'error': 'GrammarTopic not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        exercises = [exercise for exercise in exercises_with_ids(topic.exercises_data)
+                     if exercise.get('options') and str(exercise.get('correct_answer') or '').strip()]
+        if not exercises or set(answers) != {exercise['id'] for exercise in exercises}:
+            return Response({'detail': 'Answer all current exercises before submitting.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        _, created = AnalyticsService.record_completed_activity(
+            request.user, 'exercise_completed', 'grammar',
+            validated_data.get('time_spent_seconds', 0),
+            request.headers.get('Idempotency-Key'),
+        )
+        if not created:
+            progress = get_topic_progress(request.user, topic)
+            return Response({
+                'status': 'success', 'topic_id': topic_id,
+                'new_mastery_percentage': progress.mastery_percentage if progress else 0,
+                'new_topic_status': progress.status if progress else 'current',
+                'message': 'Exercise submission was already recorded.'
+            })
+
+        correct_count = 0
+        total_questions = len(exercises)
+        mistakes_logged = 0
+        for ex in exercises:
+            ex_id = ex.get('id')
+            correct_ans = str(ex.get('correct_answer', '')).strip().lower()
+            user_ans = str(answers.get(ex_id, '')).strip().lower()
+
+            if user_ans and user_ans == correct_ans:
+                correct_count += 1
+            else:
+                mistake_cat = topic.title.split('(')[0].strip()
+                orig_sentence = str(ex.get('sentence_with_blank', f"Answer: {user_ans}")).replace('_____', f'"{user_ans}"')
+                corr_sentence = str(ex.get('sentence_with_blank', f"Correct: {correct_ans}")).replace('_____', f'"{ex.get("correct_answer")}"')
+
+                get_or_create_mistake(
+                    user=request.user,
+                    category=mistake_cat,
+                    original_text=orig_sentence,
+                    defaults={
+                        'corrected_text': corr_sentence,
+                        'explanation': ex.get('explanation', ''),
+                        'occurrence_count': 1,
+                        'is_resolved': False,
+                    },
+                )
+                mistakes_logged += 1
+
+        score_pct = (correct_count / total_questions) * 100.0
+        progress, _ = get_or_create_topic_progress(
+            request.user,
+            topic,
+            defaults={'mastery_percentage': 0.0, 'status': 'current'},
+        )
+        new_mastery = min(100.0, round((progress.mastery_percentage * 0.4) + (score_pct * 0.6), 1))
+        new_status = progress.status
+        if new_mastery >= 90.0:
+            new_status = 'completed'
+        elif new_mastery > 0.0:
+            new_status = 'current'
+        save_topic_progress(progress, mastery_percentage=new_mastery, status=new_status)
+
+        return Response({
+            'status': 'success',
+            'topic_id': topic_id,
+            'score_percentage': round(score_pct, 1),
+            'correct_count': correct_count,
+            'total_questions': total_questions,
+            'new_mastery_percentage': progress.mastery_percentage,
+            'new_topic_status': progress.status,
+            'mistakes_logged': mistakes_logged,
+            'message': 'Exercise submission logged, topic mastery recalculated, and mistake records updated successfully.'
+        })
+
+
+class GrammarMistakeViewSet(GraphModelViewSet):
     """
     Manages long-term mistake tracking, occurrence count accumulation, and resolving mistakes.
     """
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = GrammarMistakeHistorySerializer
+    queryset = GrammarMistakeHistory.objects.all()
+    graph_select_related = ('user',)
 
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
+            if self.graph_enabled():
+                return []
             return GrammarMistakeHistory.objects.none()
+        if self.graph_enabled():
+            return self.get_graph_repository().filter(
+                user=self.request.user,
+                order_by='-occurrence_count',
+                select_related=self.graph_select_related,
+            )
         return GrammarMistakeHistory.objects.filter(user=self.request.user).order_by('-occurrence_count')
+
+    def get_object(self):
+        if not self.graph_enabled():
+            return super().get_object()
+        lookup_value = self.kwargs.get(self.lookup_url_kwarg or self.lookup_field)
+        try:
+            instance = self.get_graph_repository().get(
+                user=self.request.user, id=lookup_value,
+                select_related=self.graph_select_related,
+            )
+        except (GrammarMistakeHistory.DoesNotExist, ValueError, TypeError):
+            raise Http404
+        self.check_object_permissions(self.request, instance)
+        return instance
+
+    def perform_create(self, serializer):
+        if self.graph_enabled():
+            data = dict(serializer.validated_data)
+            data['user'] = self.request.user
+            serializer.instance = self.get_graph_repository().create(**data)
+            serializer.instance._state.fields_cache['user'] = self.request.user
+            return
+        return super().perform_create(serializer)
 
 
     @action(detail=False, methods=['post'], url_path='log')
@@ -484,7 +687,7 @@ class GrammarMistakeViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
 
         data = serializer.validated_data
-        mistake, created = GrammarMistakeHistory.objects.get_or_create(
+        mistake, created = get_or_create_mistake(
             user=request.user,
             category=data['topic_category'],
             original_text=data['original_sentence'],
@@ -495,10 +698,6 @@ class GrammarMistakeViewSet(viewsets.ModelViewSet):
                 'is_resolved': False,
             }
         )
-        if not created:
-            mistake.occurrence_count += 1
-            mistake.last_seen_at = timezone.now()
-            mistake.save()
 
         return Response({
             'status': 'success',

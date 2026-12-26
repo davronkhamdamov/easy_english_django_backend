@@ -13,6 +13,7 @@ from django_app.features.sentence_builder.serializers import FreeSentenceSeriali
 from django_app.features.sentence_builder.services import check_free_sentence, select_sentence_word
 from django_app.shared.ai.exceptions import AIEngineError
 from django_app.features.vocabulary.models import WordBankItem
+from .. import store
 from ..models import ChatGPTPracticeSession
 from ..serializers import ReportSerializer, SessionCreateSerializer
 from ..services import create_sentence_session, create_session, grammar_progress, import_report
@@ -20,7 +21,16 @@ from ..services import create_sentence_session, create_session, grammar_progress
 
 def resolve_user(user_id):
     try:
-        return User.objects.get(pk=UUID(str(user_id)), is_active=True)
+        parsed_id = UUID(str(user_id))
+    except (ValueError, TypeError):
+        raise ValueError('The connected Easy English account is unavailable.') from None
+    if store.using_graph():
+        user = store.get_active_user(parsed_id)
+        if user is None:
+            raise ValueError('The connected Easy English account is unavailable.')
+        return user
+    try:
+        return User.objects.get(pk=parsed_id, is_active=True)
     except (ValueError, DjangoValidationError, User.DoesNotExist):
         raise ValueError('The connected Easy English account is unavailable.') from None
 
@@ -44,17 +54,27 @@ def run_action(user_id, name, arguments):
             if len(query) > 200 or kind not in ('all', 'grammar', 'vocabulary'):
                 raise ValueError('Use a query up to 200 characters and kind all, grammar, or vocabulary.')
             results = []
-            for model, item_kind, field in [
-                (GrammarTopicModel, 'grammar', 'title'), (WordBankItem, 'vocabulary', 'word'),
-            ]:
-                if kind not in ('all', item_kind):
-                    continue
-                items = WordBankItem.visible_to(user) if model is WordBankItem else model.objects.all()
-                if query:
-                    items = items.filter(Q(**{field + '__icontains': query}))
-                for item in items.order_by(field, 'pk')[:20]:
-                    results.append({'kind': item_kind, 'content_id': str(item.pk),
-                                    'label': getattr(item, field), 'cefr_level': item.cefr_level})
+            if store.using_graph():
+                if kind in ('all', 'grammar'):
+                    for item in store.find_grammar_topics(query):
+                        results.append({'kind': 'grammar', 'content_id': str(item.pk),
+                                        'label': item.title, 'cefr_level': item.cefr_level})
+                if kind in ('all', 'vocabulary'):
+                    for item in store.find_visible_words(user, query):
+                        results.append({'kind': 'vocabulary', 'content_id': str(item.pk),
+                                        'label': item.word, 'cefr_level': item.cefr_level})
+            else:
+                for model, item_kind, field in [
+                    (GrammarTopicModel, 'grammar', 'title'), (WordBankItem, 'vocabulary', 'word'),
+                ]:
+                    if kind not in ('all', item_kind):
+                        continue
+                    items = WordBankItem.visible_to(user) if model is WordBankItem else model.objects.all()
+                    if query:
+                        items = items.filter(Q(**{field + '__icontains': query}))
+                    for item in items.order_by(field, 'pk')[:20]:
+                        results.append({'kind': item_kind, 'content_id': str(item.pk),
+                                        'label': getattr(item, field), 'cefr_level': item.cefr_level})
             return {'items': results, 'limit_per_kind': 20}
         if name == 'start_practice':
             serializer = SessionCreateSerializer(data=arguments, context={'user': user})
@@ -73,14 +93,22 @@ def run_action(user_id, name, arguments):
             except AIEngineError:
                 raise ValueError('Sentence checking is temporarily unavailable.') from None
         if name == 'get_grammar_progress':
-            topic = GrammarTopicModel.objects.filter(pk=arguments['grammar_id']).first()
+            if store.using_graph():
+                topic = store.get_grammar_topic(arguments['grammar_id'])
+            else:
+                topic = GrammarTopicModel.objects.filter(pk=arguments['grammar_id']).first()
             if topic is None:
                 raise ValueError('Grammar topic not found. Use find_practice_content to find its ID.')
             return grammar_progress(user, topic, arguments['offset'], arguments['limit'])
         if name in ('get_practice_session', 'submit_practice_report'):
             try:
                 session_id = UUID(str(arguments['session_id']))
-                session = ChatGPTPracticeSession.objects.get(pk=session_id, user=user)
+                if store.using_graph():
+                    session = store.get_session_for_user(user, session_id)
+                    if session is None:
+                        raise ChatGPTPracticeSession.DoesNotExist
+                else:
+                    session = ChatGPTPracticeSession.objects.get(pk=session_id, user=user)
             except (ValueError, KeyError, ChatGPTPracticeSession.DoesNotExist):
                 raise ValueError('Practice session not found for the connected account.') from None
             if name == 'get_practice_session':

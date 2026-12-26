@@ -4,6 +4,7 @@ from django_app.shared.utils import (
     listening_raw_to_band
 )
 from django_app.shared.ai import AIEngineClient
+from django_app.shared.graph import graph_backend_enabled
 
 
 class AssessmentService:
@@ -96,9 +97,7 @@ class AssessmentService:
         if score is None:
             return result
 
-        # Log practice attempt safely via PracticeAttemptService
-        from django_app.features.practice.services import PracticeAttemptService
-        PracticeAttemptService.log_attempt(
+        log_values = dict(
             user=user,
             module_type=module_type,
             score=score,
@@ -111,6 +110,17 @@ class AssessmentService:
             metadata={'content_id': content_id, **metadata},
             client_event_id=client_event_id,
         )
+        if graph_backend_enabled():
+            # PracticeAttemptService is still ORM-only; write the same ledger
+            # row, profile update, analytics hook, and event through the graph.
+            from .store import log_practice_attempt
+
+            log_practice_attempt(**log_values)
+        else:
+            # Log practice attempt safely via PracticeAttemptService
+            from django_app.features.practice.services import PracticeAttemptService
+
+            PracticeAttemptService.log_attempt(**log_values)
 
         return result
 

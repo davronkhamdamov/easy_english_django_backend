@@ -1,19 +1,31 @@
 import datetime
 from django.utils import timezone
-from django.db.models import Q
 
-from django_app.features.identity.models import User, StudentProfile
-from django_app.features.grammar.models import GrammarMistakeHistory, GrammarTopicModel, UserGrammarTopicProgress
-from django_app.features.vocabulary.models import WordBankItem, VocabularyMastery, VocabularyKnowledgeNode, VocabularyEdge
-from django_app.features.assessment.models import TestResult, MockExamPaperModel
-from django_app.features.reading.models import ReadingLessonModel
-from django_app.features.listening.models import PodcastLessonModel
-from django_app.features.sentence_builder.models import SentenceBuilderPromptModel
-from django_app.features.writing.models import WritingPromptModel
-from django_app.features.speaking.models import SpeakingPromptModel
-from django_app.features.personalization.models import UserLearningMemory
-from django_app.features.practice.models import PracticeAttempt
-from django_app.features.curriculum.models import CurriculumStage, CurriculumTopicNode
+from django_app.features.identity.models import User
+
+from .store import (
+    get_curriculum_stages,
+    get_current_topic_progress,
+    get_due_vocabulary,
+    get_first_podcast_lesson,
+    get_first_reading_lesson,
+    get_grammar_topics,
+    get_latest_test_result,
+    get_listening_lessons,
+    get_mastered_word_ids,
+    get_memory,
+    get_mock_exam_papers,
+    get_or_create_memory,
+    get_or_create_profile,
+    get_profile,
+    get_reading_lessons,
+    get_sentence_builder_prompts,
+    get_speaking_prompts,
+    get_unresolved_mistakes,
+    get_vocabulary_recommendations,
+    get_writing_prompts,
+    has_recent_mock_exam_attempt,
+)
 
 
 class RecommendationEngine:
@@ -24,14 +36,12 @@ class RecommendationEngine:
         self.user = user
 
     def generate_recommendations(self) -> dict:
-        profile, _ = StudentProfile.objects.get_or_create(user=self.user)
+        profile, _ = get_or_create_profile(self.user)
         target_band = profile.target_overall_band or 7.0
 
         # Tier 1: Critical Weaknesses
         tier1_items = []
-        unresolved_mistakes = GrammarMistakeHistory.objects.filter(
-            user=self.user, is_resolved=False
-        ).order_by('-occurrence_count', '-last_seen_at')[:5]
+        unresolved_mistakes = get_unresolved_mistakes(self.user, limit=5)
 
         for idx, m in enumerate(unresolved_mistakes):
             severity = "High" if m.occurrence_count >= 3 else ("Medium" if m.occurrence_count >= 2 else "Normal")
@@ -53,7 +63,7 @@ class RecommendationEngine:
                 }
             })
 
-        recent_test = TestResult.objects.filter(user=self.user).order_by('-created_at').first()
+        recent_test = get_latest_test_result(self.user)
         if recent_test and recent_test.overall_band < target_band:
             tier1_items.append({
                 "id": f"rec_tier1_test_{recent_test.id}",
@@ -87,11 +97,9 @@ class RecommendationEngine:
         # Tier 2: Scheduled Reviews
         tier2_items = []
         now = timezone.now()
-        due_vocab = VocabularyMastery.objects.filter(
-            user=self.user, next_review_at__lte=now
-        ).select_related('word_item').order_by('next_review_at')[:10]
+        due_vocab = get_due_vocabulary(self.user, now, limit=10)
 
-        due_count = due_vocab.count()
+        due_count = len(due_vocab)
         if due_count > 0:
             words_preview = [v.word_item.word for v in due_vocab[:5]]
             tier2_items.append({
@@ -122,9 +130,7 @@ class RecommendationEngine:
 
         # Tier 3: Learning Roadmap
         tier3_items = []
-        user_progress = UserGrammarTopicProgress.objects.filter(user=self.user, status='current').select_related('topic').first()
-        if not user_progress:
-            user_progress = UserGrammarTopicProgress.objects.filter(user=self.user, status='locked').select_related('topic').order_by('topic__order_index').first()
+        user_progress = get_current_topic_progress(self.user)
 
         if user_progress and user_progress.topic:
             topic = user_progress.topic
@@ -160,8 +166,8 @@ class RecommendationEngine:
 
         # Tier 4: AI Suggestions
         tier4_items = []
-        memory, created = UserLearningMemory.objects.get_or_create(
-            user=self.user,
+        memory, created = get_or_create_memory(
+            self.user,
             defaults={
                 'predicted_overall_band': 6.5,
                 'weak_grammar_topics': ['Conditionals', 'Articles'],
@@ -200,7 +206,7 @@ class RecommendationEngine:
 
         # Tier 5: Optional Practice
         tier5_items = []
-        reading_lesson = ReadingLessonModel.objects.first()
+        reading_lesson = get_first_reading_lesson()
         if reading_lesson:
             tier5_items.append({
                 "id": f"rec_tier5_reading_{reading_lesson.id}",
@@ -214,7 +220,7 @@ class RecommendationEngine:
                 "metadata": {}
             })
 
-        podcast_lesson = PodcastLessonModel.objects.first()
+        podcast_lesson = get_first_podcast_lesson()
         if podcast_lesson:
             tier5_items.append({
                 "id": f"rec_tier5_podcast_{podcast_lesson.id}",
@@ -275,16 +281,9 @@ class ContentRecommendationEngine:
         self.profile = None
         self.memory = None
         self.focus_skill = None
-        
-        try:
-            self.profile = StudentProfile.objects.get(user=user)
-        except StudentProfile.DoesNotExist:
-            pass
-            
-        try:
-            self.memory = UserLearningMemory.objects.get(user=user)
-        except UserLearningMemory.DoesNotExist:
-            pass
+
+        self.profile = get_profile(user)
+        self.memory = get_memory(user)
 
     def _get_optimal_difficulty_band(self, skill):
         base_band = 5.0
@@ -309,7 +308,7 @@ class ContentRecommendationEngine:
         return "A2"
 
     def _get_current_stage(self, predicted_band):
-        stages = CurriculumStage.objects.all()
+        stages = get_curriculum_stages()
         for stage in stages:
             if stage.target_band_min <= predicted_band <= stage.target_band_max:
                 return stage.title
@@ -381,13 +380,10 @@ class ContentRecommendationEngine:
     def _recommend_vocabulary(self, limit):
         optimal_band = self._get_optimal_difficulty_band("vocabulary")
         cefr = self._get_cefr_for_band(optimal_band)
-        
-        mastered_ids = VocabularyMastery.objects.filter(
-            user=self.user, mastery_level__gte=3
-        ).values_list('word_item_id', flat=True)
-        
-        items = WordBankItem.objects.filter(cefr_level=cefr, owner__isnull=True).exclude(id__in=mastered_ids)[:limit]
-        
+
+        mastered_ids = get_mastered_word_ids(self.user)
+        items = get_vocabulary_recommendations(cefr, mastered_ids, limit)
+
         results = []
         for item in items:
             results.append({
@@ -403,13 +399,11 @@ class ContentRecommendationEngine:
     def _recommend_grammar(self, limit):
         optimal_band = self._get_optimal_difficulty_band("grammar")
         cefr = self._get_cefr_for_band(optimal_band)
-        
+
         weak_topics = self.memory.weak_grammar_topics if self.memory and self.memory.weak_grammar_topics else []
-        
-        items = GrammarTopicModel.objects.filter(
-            Q(id__in=weak_topics) | Q(cefr_level=cefr)
-        )[:limit]
-        
+
+        items = get_grammar_topics(weak_topics, cefr, limit)
+
         results = []
         for item in items:
             reason = 'Targeted practice for weak areas' if item.id in weak_topics else 'Next step in curriculum'
@@ -426,8 +420,8 @@ class ContentRecommendationEngine:
     def _recommend_reading(self, limit):
         optimal_band = self._get_optimal_difficulty_band("reading")
         cefr = self._get_cefr_for_band(optimal_band)
-        items = ReadingLessonModel.objects.filter(cefr_level=cefr)[:limit]
-        
+        items = get_reading_lessons(cefr, limit)
+
         results = []
         for item in items:
             results.append({
@@ -441,7 +435,7 @@ class ContentRecommendationEngine:
         return results
 
     def _recommend_listening(self, limit):
-        items = PodcastLessonModel.objects.all()[:limit]
+        items = get_listening_lessons(limit)
         results = []
         for item in items:
             results.append({
@@ -456,8 +450,8 @@ class ContentRecommendationEngine:
 
     def _recommend_writing(self, limit):
         target_band = self.profile.target_overall_band if self.profile else 7.0
-        items = WritingPromptModel.objects.filter(target_band__lte=target_band+0.5)[:limit]
-        
+        items = get_writing_prompts(target_band + 0.5, limit)
+
         results = []
         for item in items:
             results.append({
@@ -473,8 +467,8 @@ class ContentRecommendationEngine:
 
     def _recommend_speaking(self, limit):
         target_band = self.profile.target_overall_band if self.profile else 7.0
-        items = SpeakingPromptModel.objects.filter(target_band__lte=target_band+0.5)[:limit]
-        
+        items = get_speaking_prompts(target_band + 0.5, limit)
+
         results = []
         for item in items:
             results.append({
@@ -489,7 +483,7 @@ class ContentRecommendationEngine:
         return results
 
     def _recommend_sentence_builder(self, limit):
-        items = SentenceBuilderPromptModel.objects.all()[:limit]
+        items = get_sentence_builder_prompts(limit)
         results = []
         for item in items:
             results.append({
@@ -502,16 +496,14 @@ class ContentRecommendationEngine:
         return results
 
     def _recommend_mock_exam(self, limit):
-        recent = PracticeAttempt.objects.filter(
-            user=self.user, 
-            practice_type='mock_exam',
-            created_at__gte=timezone.now() - datetime.timedelta(days=7)
-        ).exists()
-        
+        recent = has_recent_mock_exam_attempt(
+            self.user, timezone.now() - datetime.timedelta(days=7)
+        )
+
         if recent:
             return []
-            
-        items = MockExamPaperModel.objects.all()[:limit]
+
+        items = get_mock_exam_papers(limit)
         results = []
         for item in items:
             results.append({

@@ -1,9 +1,7 @@
 from datetime import timedelta
 from django.utils import timezone
 from django.db import transaction
-from django_app.features.identity.models import StudentProfile
-from django_app.features.practice.models import PracticeAttempt, PracticeContent
-from .models import DailyQuestRecord, UserStreak, DailyQuestSchedule
+from . import store
 
 
 class DailyQuestService:
@@ -22,7 +20,7 @@ class DailyQuestService:
 
     @classmethod
     def get_scheduled_or_default_quest(cls, target_date):
-        schedule = DailyQuestSchedule.objects.filter(date=target_date).first()
+        schedule = store.get_schedule(target_date)
         if schedule:
             return {
                 'quest_type': schedule.quest_type,
@@ -60,9 +58,9 @@ class DailyQuestService:
             target_date = timezone.localdate()
 
         quest_info = cls.get_scheduled_or_default_quest(target_date)
-        quest, created = DailyQuestRecord.objects.get_or_create(
-            user=user,
-            date=target_date,
+        quest, created = store.get_or_create_quest(
+            user,
+            target_date,
             defaults={
                 'quest_type': quest_info['quest_type'],
                 'title': quest_info['title'],
@@ -70,7 +68,7 @@ class DailyQuestService:
                 'target_id': quest_info['target_id'],
                 'action_route': quest_info['action_route'],
                 'is_completed': False,
-            }
+            },
         )
 
         if not quest.is_completed and cls.has_matching_submission(quest):
@@ -90,30 +88,32 @@ class DailyQuestService:
             target_date = timezone.localdate()
 
         quest_info = cls.get_scheduled_or_default_quest(target_date)
-        quest, _ = DailyQuestRecord.objects.get_or_create(
-            user=user,
-            date=target_date,
+        quest, _ = store.get_or_create_quest(
+            user,
+            target_date,
             defaults={
                 'quest_type': quest_info['quest_type'],
                 'title': quest_info['title'],
                 'subtitle': quest_info['subtitle'],
                 'target_id': quest_info['target_id'],
                 'action_route': quest_info['action_route'],
-            }
+            },
         )
 
-        quest = DailyQuestRecord.objects.select_for_update().get(pk=quest.pk)
+        quest = store.lock_quest(quest)
         if quest.is_completed or not cls.has_matching_submission(quest):
             return {'quest': cls._serialize_quest(quest),
                     'streak': cls.get_or_sync_streak(user, target_date)}
 
-        quest.is_completed = True
-        quest.completed_at = timezone.now()
-        quest.save(update_fields=['is_completed', 'completed_at', 'updated_at'])
+        store.update_quest(
+            quest,
+            is_completed=True,
+            completed_at=timezone.now(),
+        )
 
         # Update streak
-        streak, _ = UserStreak.objects.get_or_create(user=user)
-        streak = UserStreak.objects.select_for_update().get(pk=streak.pk)
+        streak, _ = store.get_or_create_streak(user)
+        streak = store.lock_streak(streak)
         yesterday = target_date - timedelta(days=1)
 
         if streak.last_active_date == target_date:
@@ -130,12 +130,15 @@ class DailyQuestService:
         if streak.current_streak > streak.longest_streak:
             streak.longest_streak = streak.current_streak
 
-        streak.save()
+        store.update_streak(
+            streak,
+            current_streak=streak.current_streak,
+            longest_streak=streak.longest_streak,
+            last_active_date=streak.last_active_date,
+        )
 
         # Sync with StudentProfile
-        profile, _ = StudentProfile.objects.get_or_create(user=user)
-        profile.last_active_date = target_date
-        profile.save(update_fields=['last_active_date'])
+        store.update_last_active_date(user, target_date)
 
         streak_data = cls.get_or_sync_streak(user, target_date)
 
@@ -146,21 +149,7 @@ class DailyQuestService:
 
     @classmethod
     def has_matching_submission(cls, quest):
-        from django_app.features.assessment.models import MockExamResultModel
-        results = MockExamResultModel.objects.filter(
-            user=quest.user, created_at__date=quest.date)
-        schedule = DailyQuestSchedule.objects.filter(date=quest.date).first()
-        if quest.target_id or (schedule and schedule.questions):
-            results = results.filter(exam_paper_id=f'daily-quest-{quest.date.isoformat()}')
-        for result in results:
-            ids = [str(q.get('id', '')) for q in result.all_questions
-                   if q.get('skill') == quest.quest_type]
-            # Use the server-graded score for the assigned skill. Unanswered
-            # questions remain in the denominator; exactly 50% does not pass.
-            correct_count = getattr(result, f'{quest.quest_type}_raw_score', 0)
-            if ids and correct_count * 2 > len(ids):
-                return True
-        return False
+        return store.matching_daily_quest_submission(quest)
 
     @classmethod
     def resolve_paper(cls, paper_id):
@@ -168,18 +157,13 @@ class DailyQuestService:
         today = timezone.localdate()
         if paper_id != f'daily-quest-{today.isoformat()}':
             return None
-        from django_app.features.assessment.views import MockExamViewSet
-        from django_app.features.assessment.models import MockExamPaperModel
-        from django_app.features.assessment.serializers import MockExamPaperSerializer
         info = cls.get_scheduled_or_default_quest(today)
         skill = info['quest_type']
         item = None
         if info['questions']:
             item = info
         elif info['target_id']:
-            content = PracticeContent.objects.filter(
-                id=info['target_id'], is_published=True,
-            ).first()
+            content = store.get_published_practice_content(info['target_id'])
             item = content.as_payload() if content else None
         if item is not None:
             if item.get('module', skill) != skill:
@@ -205,9 +189,7 @@ class DailyQuestService:
             }
             paper = {'sections': [section], 'exam_type': 'academic'}
         else:
-            papers = list(MockExamPaperSerializer(MockExamPaperModel.objects.all(), many=True).data)
-            papers += MockExamViewSet._practice_papers()
-            papers += MockExamViewSet._reading_lesson_papers()
+            papers = store.catalog_papers()
             if info['target_id']:
                 papers = [paper for paper in papers if paper['id'] == info['target_id']]
             paper = next((paper for paper in sorted(papers, key=lambda p: p['id'])
@@ -242,11 +224,13 @@ class DailyQuestService:
         if target_date is None:
             target_date = timezone.localdate()
 
-        streak, _ = UserStreak.objects.get_or_create(user=user)
+        streak, _ = store.get_or_create_streak(user)
         if streak.streak_freeze_count > 0:
-            streak.streak_freeze_count -= 1
-            streak.last_freeze_date = target_date
-            streak.save(update_fields=['streak_freeze_count', 'last_freeze_date', 'updated_at'])
+            store.update_streak(
+                streak,
+                streak_freeze_count=streak.streak_freeze_count - 1,
+                last_freeze_date=target_date,
+            )
             return True
         return False
 
@@ -255,9 +239,9 @@ class DailyQuestService:
         if today is None:
             today = timezone.localdate()
 
-        streak, _ = UserStreak.objects.get_or_create(
-            user=user,
-            defaults={'current_streak': 0, 'longest_streak': 0, 'streak_freeze_count': 1}
+        streak, _ = store.get_or_create_streak(
+            user,
+            defaults={'current_streak': 0, 'longest_streak': 0, 'streak_freeze_count': 1},
         )
 
         # Weekly breakdown (Monday - Sunday)
@@ -267,21 +251,8 @@ class DailyQuestService:
         active_count = 0
 
         # Query completed daily quests and practice attempts in current week
-        completed_quest_dates = set(
-            DailyQuestRecord.objects.filter(
-                user=user,
-                date__gte=start_of_week,
-                date__lte=today,
-                is_completed=True,
-            ).values_list('date', flat=True)
-        )
-        attempt_dates = set(
-            PracticeAttempt.objects.filter(
-                user=user,
-                created_at__date__gte=start_of_week,
-                created_at__date__lte=today,
-            ).values_list('created_at__date', flat=True)
-        )
+        completed_quest_dates = store.completed_quest_dates(user, start_of_week, today)
+        attempt_dates = store.practice_attempt_dates(user, start_of_week, today)
         active_dates = completed_quest_dates | attempt_dates
         if streak.last_active_date and start_of_week <= streak.last_active_date <= today:
             active_dates.add(streak.last_active_date)
@@ -312,8 +283,7 @@ class DailyQuestService:
         if streak.last_active_date and streak.last_active_date < yesterday and not is_active_today:
             # Check freeze shield
             if streak.last_freeze_date != yesterday:
-                streak.current_streak = 0
-                streak.save(update_fields=['current_streak'])
+                store.update_streak(streak, current_streak=0)
 
         return {
             'streak_count': streak.current_streak,

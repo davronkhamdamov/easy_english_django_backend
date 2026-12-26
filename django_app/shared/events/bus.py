@@ -17,14 +17,26 @@ class EventBus:
         
         # Lazy import of LearningEvent model from features.analytics.models
         from django_app.features.analytics.models import LearningEvent
-        
-        event = LearningEvent.objects.create(
-            user=user,
-            event_type=event_type,
-            module_type=module_type,
-            content_id=content_id,
-            payload=payload
-        )
+        from django_app.shared.graph import graph_backend_enabled
+
+        if graph_backend_enabled():
+            from django_app.shared.graph_repository import GraphRepository
+
+            event = GraphRepository(LearningEvent).create(
+                user=user,
+                event_type=event_type,
+                module_type=module_type,
+                content_id=content_id,
+                payload=payload,
+            )
+        else:
+            event = LearningEvent.objects.create(
+                user=user,
+                event_type=event_type,
+                module_type=module_type,
+                content_id=content_id,
+                payload=payload
+            )
         handlers = cls.get_handlers(event_type)
         for handler in handlers:
             try:

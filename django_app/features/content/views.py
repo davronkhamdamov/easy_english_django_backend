@@ -3,10 +3,18 @@ from rest_framework.response import Response
 from rest_framework.decorators import action
 
 from .services import ContentRegistryService
+from django_app.shared.graph import graph_backend_enabled
+from django_app.shared.graph_repository import GraphRepository
 from django_app.features.writing.models import WritingPromptModel
 from django_app.features.writing.serializers import WritingPromptSerializer
 from django_app.features.speaking.models import SpeakingPromptModel
 from django_app.features.speaking.serializers import SpeakingPromptSerializer
+
+
+def _prompt_queryset(model):
+    if graph_backend_enabled():
+        return GraphRepository(model).all(order_by=model._meta.ordering or None)
+    return model.objects.all()
 
 
 class ContentEngineViewSet(viewsets.ViewSet):
@@ -51,7 +59,7 @@ class ContentEngineViewSet(viewsets.ViewSet):
         """
         GET /api/v1/content/writing-prompts/ -> list writing prompts
         """
-        prompts = WritingPromptModel.objects.all()
+        prompts = _prompt_queryset(WritingPromptModel)
         return Response(WritingPromptSerializer(prompts, many=True).data)
 
     @action(detail=False, methods=['get'], url_path='speaking-prompts')
@@ -59,5 +67,5 @@ class ContentEngineViewSet(viewsets.ViewSet):
         """
         GET /api/v1/content/speaking-prompts/ -> list speaking prompts
         """
-        prompts = SpeakingPromptModel.objects.all()
+        prompts = _prompt_queryset(SpeakingPromptModel)
         return Response(SpeakingPromptSerializer(prompts, many=True).data)

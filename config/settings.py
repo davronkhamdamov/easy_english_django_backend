@@ -1,4 +1,5 @@
 import os
+import ssl
 import sys
 from pathlib import Path
 
@@ -69,7 +70,9 @@ if 'test' in sys.argv or os.environ.get('USE_SQLITE', 'False').lower() in ('true
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
+            # VPS deployments keep Django's own framework tables (admin,
+            # sessions, content types) outside the replaceable release tree.
+            'NAME': os.environ.get('SQLITE_DB_PATH', str(BASE_DIR / 'db.sqlite3')),
         }
     }
 else:
@@ -142,6 +145,19 @@ SWAGGER_SETTINGS = {
 # Celery & Redis Configuration
 CELERY_BROKER_URL = os.environ.get('CELERY_BROKER_URL', os.environ.get('REDIS_URL', 'redis://redis:6379/0'))
 CELERY_RESULT_BACKEND = os.environ.get('CELERY_RESULT_BACKEND', os.environ.get('REDIS_URL', 'redis://redis:6379/0'))
+# rediss:// URLs (Redis Cloud with TLS) need explicit SSL options for both the
+# broker and the result backend; verify the server certificate against the
+# system CA bundle.
+if CELERY_BROKER_URL.startswith('rediss://'):
+    CELERY_BROKER_USE_SSL = {'ssl_cert_reqs': ssl.CERT_REQUIRED}
+if CELERY_RESULT_BACKEND.startswith('rediss://'):
+    CELERY_REDIS_BACKEND_USE_SSL = {'ssl_cert_reqs': ssl.CERT_REQUIRED}
+# Keep Redis connection pools bounded for managed instances with a client cap
+# (for example Redis Cloud's 30-client limit).
+if os.environ.get('CELERY_BROKER_POOL_LIMIT'):
+    CELERY_BROKER_POOL_LIMIT = int(os.environ['CELERY_BROKER_POOL_LIMIT'])
+if os.environ.get('CELERY_REDIS_MAX_CONNECTIONS'):
+    CELERY_REDIS_MAX_CONNECTIONS = int(os.environ['CELERY_REDIS_MAX_CONNECTIONS'])
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_ENABLE_UTC = True
 CELERY_TASK_TRACK_STARTED = True

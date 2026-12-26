@@ -1,5 +1,6 @@
 import json
 
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status
 from rest_framework.pagination import LimitOffsetPagination
@@ -12,6 +13,16 @@ from django_app.features.vocabulary.models import WordBankItem
 from .models import ChatGPTPracticeSession
 from .serializers import ReportSerializer, RestSessionCreateSerializer, SentenceSessionCreateSerializer
 from .services import create_sentence_session, create_session, grammar_progress, import_report, parse_report, vocabulary_history
+from . import store
+
+
+def session_or_404(user, session_id):
+    if store.using_graph():
+        session = store.get_session_for_user(user, session_id)
+        if session is None:
+            raise Http404
+        return session
+    return get_object_or_404(ChatGPTPracticeSession, pk=session_id, user=user)
 
 
 def session_data(session):
@@ -46,7 +57,7 @@ class SessionDetailView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, session_id):
-        session = get_object_or_404(ChatGPTPracticeSession, pk=session_id, user=request.user)
+        session = session_or_404(request.user, session_id)
         return Response(session_data(session))
 
 
@@ -59,10 +70,13 @@ class SentenceSessionCreateView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        sessions = ChatGPTPracticeSession.objects.filter(
-            user=request.user, imported_at__isnull=False, report__isnull=False,
-            content__0__sentence_builder__isnull=False,
-        ).order_by('-imported_at', '-pk').only('id', 'imported_at', 'content', 'report')
+        if store.using_graph():
+            sessions = store.saved_sentence_sessions(request.user)
+        else:
+            sessions = ChatGPTPracticeSession.objects.filter(
+                user=request.user, imported_at__isnull=False, report__isnull=False,
+                content__0__sentence_builder__isnull=False,
+            ).order_by('-imported_at', '-pk').only('id', 'imported_at', 'content', 'report')
         pagination = PracticeHistoryPagination()
         page = pagination.paginate_queryset(sessions, request, view=self)
         return pagination.get_paginated_response([
@@ -101,7 +115,12 @@ class GrammarHistoryView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, grammar_id):
-        topic = get_object_or_404(GrammarTopicModel, pk=grammar_id)
+        if store.using_graph():
+            topic = store.get_grammar_topic(grammar_id)
+            if topic is None:
+                raise Http404
+        else:
+            topic = get_object_or_404(GrammarTopicModel, pk=grammar_id)
         pagination = PracticeHistoryPagination()
         progress = grammar_progress(
             request.user, topic,
@@ -122,7 +141,12 @@ class VocabularyHistoryView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, word_id):
-        word = get_object_or_404(WordBankItem.visible_to(request.user).only('word'), pk=word_id)
+        if store.using_graph():
+            word = store.get_visible_word(request.user, word_id)
+            if word is None:
+                raise Http404
+        else:
+            word = get_object_or_404(WordBankItem.visible_to(request.user).only('word'), pk=word_id)
         pagination = PracticeHistoryPagination()
         return Response(vocabulary_history(
             request.user, word,
@@ -134,7 +158,7 @@ class ReportImportView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, session_id):
-        get_object_or_404(ChatGPTPracticeSession, pk=session_id, user=request.user)
+        session_or_404(request.user, session_id)
         payload = request.data
         if isinstance(payload, dict) and set(payload) == {'report'}:
             payload = payload['report']

@@ -101,3 +101,48 @@ class VocabularyKnowledgeGraphDetailSerializer(serializers.Serializer):
     neighbors = VocabularyKnowledgeNodeSerializer(many=True)
     connected_prompts = serializers.DictField()
     user_mastery = serializers.DictField()
+
+
+class GraphVocabularyKnowledgeNodeSerializer(VocabularyKnowledgeNodeSerializer):
+    """Serialize a graph-hydrated node without touching Django relation managers.
+
+    The graph path preloads M2M targets into ``_graph_connections`` because
+    Django's forward/reverse descriptors would otherwise fall back to ORM
+    queries for M2M collections.
+    """
+
+    reading_lessons = serializers.SerializerMethodField()
+    listening_lessons = serializers.SerializerMethodField()
+    sentence_builder_prompts = serializers.SerializerMethodField()
+    connected_reading_lessons = serializers.SerializerMethodField()
+    connected_listening_lessons = serializers.SerializerMethodField()
+    connected_sentence_builder_prompts = serializers.SerializerMethodField()
+
+    def _connections(self, obj):
+        return getattr(obj, '_graph_connections', None) or {}
+
+    def get_reading_lessons(self, obj):
+        return [str(item.pk) for item in self._connections(obj).get('reading_lessons', [])]
+
+    def get_listening_lessons(self, obj):
+        return [str(item.pk) for item in self._connections(obj).get('listening_lessons', [])]
+
+    def get_sentence_builder_prompts(self, obj):
+        return [
+            str(item.pk) for item in self._connections(obj).get('sentence_builder_prompts', [])
+        ]
+
+    def get_connected_reading_lessons(self, obj):
+        return ReadingLessonSerializer(
+            self._connections(obj).get('reading_lessons', []), many=True,
+        ).data
+
+    def get_connected_listening_lessons(self, obj):
+        return PodcastLessonSerializer(
+            self._connections(obj).get('listening_lessons', []), many=True,
+        ).data
+
+    def get_connected_sentence_builder_prompts(self, obj):
+        return SentenceBuilderPromptSerializer(
+            self._connections(obj).get('sentence_builder_prompts', []), many=True,
+        ).data

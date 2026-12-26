@@ -5,6 +5,13 @@ from django_app.features.vocabulary.models import VocabularyMastery
 from django_app.features.grammar.models import UserGrammarTopicProgress
 from django_app.features.assessment.models import PlacementDiagnosticResult, MockExamResultModel
 from django_app.features.achievements.models import AchievementModel, UserAchievementModel
+from .store import (
+    active_dates_in_range,
+    get_or_create_achievement,
+    get_or_create_profile,
+    get_or_create_user_achievement,
+    milestone_progress,
+)
 
 
 class AchievementMotivationEngine:
@@ -13,7 +20,7 @@ class AchievementMotivationEngine:
     """
     @staticmethod
     def process_streak_and_freeze(user):
-        profile, _ = StudentProfile.objects.get_or_create(user=user)
+        profile, _ = get_or_create_profile(user)
         today = timezone.now().date()
 
         start_of_week = today - timezone.timedelta(days=today.weekday())
@@ -21,10 +28,7 @@ class AchievementMotivationEngine:
         weekly_breakdown = []
         active_count = 0
 
-        attempts = PracticeAttempt.objects.filter(
-            user=user, created_at__date__gte=start_of_week, created_at__date__lte=today
-        ).values_list('created_at__date', flat=True)
-        active_dates_set = set(attempts)
+        active_dates_set = active_dates_in_range(user, start_of_week, today)
         if profile.last_active_date:
             active_dates_set.add(profile.last_active_date)
 
@@ -52,10 +56,7 @@ class AchievementMotivationEngine:
 
     @staticmethod
     def evaluate_milestones(user):
-        mastered_vocab = VocabularyMastery.objects.filter(user=user, mastery_level__gte=3).count()
-        mastered_grammar = UserGrammarTopicProgress.objects.filter(user=user, status='completed').count()
-        has_placement = PlacementDiagnosticResult.objects.filter(user=user).exists()
-        has_mock = MockExamResultModel.objects.filter(user=user).exists()
+        mastered_vocab, mastered_grammar, has_placement, has_mock = milestone_progress(user)
 
         badge_definitions = [
             {'id': 'badge_vocab_10', 'title': 'Lexical Apprentice', 'description': 'Master 10 academic words', 'badge_icon': 'book', 'category': 'vocabulary', 'target': 10, 'current': min(mastered_vocab, 10)},
@@ -73,21 +74,10 @@ class AchievementMotivationEngine:
             is_unlocked = (b['current'] >= b['target'])
             pct = round((b['current'] / b['target']) * 100.0, 1)
 
-            ach_obj, _ = AchievementModel.objects.get_or_create(
-                id=b['id'],
-                defaults={
-                    'title': b['title'],
-                    'description': b['description'],
-                    'badge_icon': b['badge_icon'],
-                    'category': b['category'],
-                    'required_points': b['target'] * 10,
-                }
-            )
+            ach_obj, _ = get_or_create_achievement(b)
 
             if is_unlocked:
-                user_ach, created = UserAchievementModel.objects.get_or_create(
-                    user=user, achievement=ach_obj
-                )
+                user_ach, created = get_or_create_user_achievement(user, ach_obj)
                 unlocked_badges.append({
                     'id': b['id'],
                     'title': b['title'],
@@ -121,7 +111,7 @@ class AchievementMotivationEngine:
 
     @staticmethod
     def generate_encouraging_messages(user, streak_info, badges_info):
-        profile, _ = StudentProfile.objects.get_or_create(user=user)
+        profile, _ = get_or_create_profile(user)
         target_band = profile.target_overall_band
 
         cards = [

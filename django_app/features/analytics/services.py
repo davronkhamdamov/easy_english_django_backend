@@ -2,13 +2,10 @@ import uuid
 import logging
 from datetime import datetime
 from django.db import transaction
-from django.db.models import Avg, Count, Max, Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
-from .models import LearningActivity, LearningEvent, AnalyticsDailySummary
+from . import store
 from .serializers import LearningEventSerializer, AnalyticsDailySummarySerializer
-from django_app.features.practice.models import PracticeAttempt
-from django_app.features.assessment.models import MockExamResultModel
 
 
 class AnalyticsService:
@@ -42,18 +39,13 @@ class AnalyticsService:
             raise ValidationError({'time_spent_seconds': 'Must be a whole number of seconds.'})
         if not 0 <= duration_seconds <= 86400:
             raise ValidationError({'time_spent_seconds': 'Must be between 0 and 86400 seconds.'})
-        defaults = {
-            'activity_type': activity_type,
-            'module_type': module_type,
-            'duration_seconds': duration_seconds,
-        }
-        if client_event_id:
-            activity, created = LearningActivity.objects.get_or_create(
-                user=user, client_event_id=client_event_id, defaults=defaults
-            )
-        else:
-            activity = LearningActivity.objects.create(user=user, **defaults)
-            created = True
+        activity, created = store.get_or_create_activity(
+            user,
+            activity_type=activity_type,
+            module_type=module_type,
+            duration_seconds=duration_seconds,
+            client_event_id=client_event_id,
+        )
         if created:
             AnalyticsService.schedule_daily_summary(user.pk, timezone.localdate())
         return activity, created
@@ -62,7 +54,7 @@ class AnalyticsService:
     def get_daily_summary(cls, user, date_val=None):
         if date_val is None:
             date_val = timezone.now().date()
-        summary, created = AnalyticsDailySummary.objects.get_or_create(user=user, date=date_val)
+        summary, created = store.get_or_create_daily_summary(user, date_val)
         return summary
 
     @classmethod
@@ -70,10 +62,10 @@ class AnalyticsService:
         if week_start is None:
             today = timezone.now().date()
             week_start = today - timezone.timedelta(days=today.weekday())
-        
+
         week_end = week_start + timezone.timedelta(days=6)
-        summaries = AnalyticsDailySummary.objects.filter(user=user, date__range=[week_start, week_end])
-        
+        summaries = store.list_weekly_summaries(user, week_start, week_end)
+
         weekly_data = {
             'total_practice_attempts': sum(s.total_practice_attempts for s in summaries),
             'total_time_spent_seconds': sum(s.total_time_spent_seconds for s in summaries),
@@ -86,10 +78,7 @@ class AnalyticsService:
 
     @classmethod
     def get_event_feed(cls, user, event_types=None, limit=50, offset=0):
-        qs = LearningEvent.objects.filter(user=user)
-        if event_types:
-            qs = qs.filter(event_type__in=event_types)
-        events = qs[offset:offset+limit]
+        events = store.list_event_feed(user, event_types, limit, offset)
         return [LearningEventSerializer(e).data for e in events]
 
     @classmethod
@@ -97,42 +86,18 @@ class AnalyticsService:
         summary = cls.get_daily_summary(user, date_val)
         start = timezone.make_aware(datetime.combine(date_val, datetime.min.time()))
         end = start + timezone.timedelta(days=1)
-        attempts = PracticeAttempt.objects.filter(
-            user=user, created_at__gte=start, created_at__lt=end
+        metrics = store.build_daily_summary_metrics(user, start, end)
+        summary.total_practice_attempts = metrics['total_practice_attempts']
+        summary.total_time_spent_seconds = (
+            metrics['attempt_duration'] + metrics['activity_duration'] + metrics['mock_duration']
         )
-        aggregates = attempts.aggregate(
-            count=Count('id'), duration=Sum('time_spent_seconds'),
-            accuracy=Avg('accuracy_rate'), best_band=Max('band_score'),
+        summary.modules_practiced = metrics['modules_practiced']
+        summary.skills_practiced = metrics['skills_practiced']
+        summary.average_accuracy_rate = round(metrics['accuracy'] or 0.0, 1)
+        summary.best_band_score = metrics['best_band']
+        summary.events_count = (
+            summary.total_practice_attempts + metrics['activity_count'] + metrics['mock_exam_count']
         )
-        summary.total_practice_attempts = aggregates['count'] or 0
-        summary.total_time_spent_seconds = (aggregates['duration'] or 0) + (
-            LearningActivity.objects.filter(
-                user=user, occurred_at__gte=start, occurred_at__lt=end
-            ).aggregate(duration=Sum('duration_seconds'))['duration'] or 0
-        ) + (
-            MockExamResultModel.objects.filter(
-                user=user, created_at__gte=start, created_at__lt=end
-            ).aggregate(duration=Sum('time_taken_seconds'))['duration'] or 0
-        )
-        summary.modules_practiced = list(
-            attempts.exclude(module_type='').values_list('module_type', flat=True).distinct()
-        )
-        summary.skills_practiced = list(
-            attempts.exclude(skill='').values_list('skill', flat=True).distinct()
-        )
-        summary.average_accuracy_rate = round(aggregates['accuracy'] or 0.0, 1)
-        summary.best_band_score = aggregates['best_band']
-        activity_count = LearningActivity.objects.filter(
-            user=user, occurred_at__gte=start, occurred_at__lt=end
-        ).count()
-        mock_exam_count = MockExamResultModel.objects.filter(
-            user=user, created_at__gte=start, created_at__lt=end
-        ).count()
-        summary.events_count = summary.total_practice_attempts + activity_count + mock_exam_count
-        summary.vocabulary_reviewed_count = LearningActivity.objects.filter(
-            user=user, activity_type='review_completed', module_type='vocabulary',
-            occurred_at__gte=start, occurred_at__lt=end,
-        ).count()
-        summary.save()
+        summary.vocabulary_reviewed_count = metrics['vocabulary_reviewed_count']
+        store.save_daily_summary(summary)
         return summary
-

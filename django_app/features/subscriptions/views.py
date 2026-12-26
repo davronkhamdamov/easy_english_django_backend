@@ -5,6 +5,7 @@ from django.utils import timezone
 
 from .models import SubscriptionRecord
 from .serializers import SubscriptionVerificationSerializer
+from .store import activate_subscription, active_subscription, grant_premium
 
 
 class SubscriptionViewSet(viewsets.ViewSet):
@@ -22,19 +23,13 @@ class SubscriptionViewSet(viewsets.ViewSet):
         tx_id = serializer.validated_data.get('original_transaction_id') or 'apple_tx_mock_12345'
 
         user = request.user
-        user.is_premium = True
-        user.save()
-
-        sub, _ = SubscriptionRecord.objects.update_or_create(
+        now = timezone.now()
+        sub = activate_subscription(
             user=user,
             original_transaction_id=tx_id,
-            defaults={
-                'product_id': 'easy_ielts_premium_monthly',
-                'status': 'active',
-                'purchase_date': timezone.now(),
-                'expires_date': timezone.now() + timezone.timedelta(days=30),
-                'receipt_data': receipt_data,
-            }
+            receipt_data=receipt_data,
+            now=now,
+            expires_at=now + timezone.timedelta(days=30),
         )
 
         return Response({
@@ -49,10 +44,9 @@ class SubscriptionViewSet(viewsets.ViewSet):
         """
         Restores active subscriptions for returning users.
         """
-        sub = SubscriptionRecord.objects.filter(user=request.user, status='active').first()
+        sub = active_subscription(request.user)
         if sub and sub.expires_date > timezone.now():
-            request.user.is_premium = True
-            request.user.save()
+            grant_premium(request.user)
             return Response({'status': 'restored', 'is_premium': True, 'expires_at': sub.expires_date.isoformat()})
         
         return Response({'status': 'no_active_subscription', 'is_premium': False}, status=status.HTTP_404_NOT_FOUND)

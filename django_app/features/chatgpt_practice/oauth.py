@@ -28,7 +28,7 @@ from rest_framework.views import APIView
 
 from django_app.shared.authentication.gateway import GatewayHeaderAuthentication
 from .mcp.config import MCPConfig
-from .models import ChatGPTOAuthGrant
+from . import store
 
 CLIENT_ID = 'https://chatgpt.com/oauth/client.json'
 REDIRECT_URI = 'https://chatgpt.com/connector_platform_oauth_redirect'
@@ -158,8 +158,8 @@ def authorize(request):
     handle = secrets.token_urlsafe(32)
     approval = secrets.token_urlsafe(18)
     now = timezone.now()
-    ChatGPTOAuthGrant.objects.filter(expires_at__lte=now).delete()
-    ChatGPTOAuthGrant.objects.create(
+    store.purge_expired_grants(now)
+    store.create_grant(
         browser_hash=digest(handle), approval_hash=digest(approval), client_id=CLIENT_ID,
         redirect_uri=REDIRECT_URI, resource=cfg.public_url, challenge=challenge,
         scope=' '.join(s for s in SCOPES if s in scope), state=state,
@@ -183,15 +183,13 @@ def continue_authorization(request, cfg):
     handle = request.POST.get('handle', '')
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', handle):
         return oauth_error('invalid_request')
-    grant = ChatGPTOAuthGrant.objects.select_for_update().filter(
-        browser_hash=digest(handle), expires_at__gt=timezone.now(), resource=cfg.public_url,
-    ).first()
+    grant = store.find_browser_grant(digest(handle), timezone.now(), cfg.public_url)
     if grant is None:
         return oauth_error('invalid_request')
     response = {'state': grant.state, 'iss': cfg.issuer}
     if request.POST.get('decision') == 'cancel':
         response['error'] = 'access_denied'
-        grant.delete()
+        store.delete_grant(grant)
     elif grant.user_id is None:
         approval = request.POST.get('approval', '')
         if not re.fullmatch(r'[A-Za-z0-9_-]{24}', approval) or digest(approval) != grant.approval_hash:
@@ -199,10 +197,11 @@ def continue_authorization(request, cfg):
         return approval_page(request, handle, approval, 'practice:write' in grant.scope.split(), pending=True)
     else:
         code = secrets.token_urlsafe(32)
-        grant.browser_hash = None
-        grant.code_hash = digest(code)
-        grant.expires_at = timezone.now() + timedelta(minutes=2)
-        grant.save(update_fields=['browser_hash', 'code_hash', 'expires_at'])
+        now = timezone.now()
+        if not store.issue_authorization_code(
+            grant, digest(code), now + timedelta(minutes=2), now,
+        ):
+            return oauth_error('invalid_request')
         response['code'] = code
         logger.info('ChatGPT OAuth: authorization code issued')
     return HttpResponseRedirect(grant.redirect_uri + '?' + urlencode(response))
@@ -221,12 +220,7 @@ class ConnectionStatusView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        linked = ChatGPTOAuthGrant.objects.filter(
-            user=request.user,
-            client_id=CLIENT_ID,
-            refresh_hash__isnull=False,
-            expires_at__gt=timezone.now(),
-        ).exists()
+        linked = store.connection_linked(request.user, CLIENT_ID, timezone.now())
         response = Response({'linked': linked})
         response['Cache-Control'] = 'no-store'
         return response
@@ -243,9 +237,7 @@ class ApproveView(APIView):
         code = request.data.get('code') if isinstance(request.data, dict) else None
         if not isinstance(code, str) or not re.fullmatch(r'[A-Za-z0-9_-]{24}', code):
             return Response({'detail': 'Enter the link code shown in ChatGPT.'}, status=400)
-        updated = ChatGPTOAuthGrant.objects.filter(
-            approval_hash=digest(code), expires_at__gt=timezone.now(), user__isnull=True,
-        ).update(user=request.user, approval_hash=None)
+        updated = store.approve_grant(digest(code), request.user, timezone.now())
         if not updated:
             return Response({'detail': 'This link code expired or was already used.'}, status=400)
         return Response({'result': 'approved'})
@@ -282,12 +274,11 @@ def token(request):
         return oauth_error('invalid_grant')
 
     now = timezone.now()
-    grant = ChatGPTOAuthGrant.objects.select_for_update().filter(
-        client_id=CLIENT_ID, resource=cfg.public_url, expires_at__gt=now, **lookup,
-    ).first()
-    if grant is None or grant.user_id is None or not grant.user.is_active:
+    grant = store.find_token_grant(lookup, CLIENT_ID, cfg.public_url, now)
+    if grant is None or grant.user_id is None or not store.grant_user_active(grant):
         logger.warning('ChatGPT OAuth: token exchange rejected (unknown, expired, or used grant)')
         return oauth_error('invalid_grant')
+    expires_at = grant.expires_at
     if grant_type == 'authorization_code':
         verifier = data.get('code_verifier', '')
         if (data.get('redirect_uri') != grant.redirect_uri
@@ -295,15 +286,23 @@ def token(request):
                 or not secrets.compare_digest(urlsafe(hashlib.sha256(verifier.encode()).digest()), grant.challenge)):
             logger.warning('ChatGPT OAuth: token exchange rejected (callback or PKCE mismatch)')
             return oauth_error('invalid_grant')
-        grant.expires_at = now + timedelta(days=30)
+        expires_at = now + timedelta(days=30)
     elif data.get('scope') and set(data['scope'].split()) != set(grant.scope.split()):
         return oauth_error('invalid_scope')
 
     access_token = issue_access_token(cfg, grant, now)
     refresh = secrets.token_urlsafe(32)
-    grant.code_hash = None
-    grant.refresh_hash = digest(refresh)
-    grant.save(update_fields=['code_hash', 'refresh_hash', 'expires_at'])
+    if grant_type == 'authorization_code':
+        rotated = store.rotate_code_grant(
+            grant, lookup['code_hash'], digest(refresh), expires_at, now,
+        )
+    else:
+        rotated = store.rotate_refresh_grant(
+            grant, lookup['refresh_hash'], digest(refresh), now,
+        )
+    if not rotated:
+        logger.warning('ChatGPT OAuth: token exchange rejected (grant already rotated)')
+        return oauth_error('invalid_grant')
     logger.info('ChatGPT OAuth: token exchange succeeded (%s)', grant_type)
     return JsonResponse({
         'access_token': access_token, 'token_type': 'Bearer', 'expires_in': ACCESS_SECONDS,

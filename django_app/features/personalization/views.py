@@ -1,31 +1,38 @@
-from rest_framework import viewsets, permissions, status
+from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.utils import timezone
 
+from django_app.shared.graph_views import GraphModelViewSet
 from .models import UserLearningMemory
 from .serializers import UserLearningMemorySerializer
-from django_app.features.identity.models import StudentProfile
-from django_app.features.grammar.models import GrammarMistakeHistory
-from django_app.features.vocabulary.models import VocabularyMastery
-from django_app.features.assessment.models import TestResult
-from django_app.features.practice.models import PracticeAttempt
 from django_app.shared.ai import AIEngineClient
+from .store import apply_synthesis, get_or_create_memory, synthesis_inputs
 
 
-class UserLearningMemoryViewSet(viewsets.ModelViewSet):
+class UserLearningMemoryViewSet(GraphModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = UserLearningMemorySerializer
+    queryset = UserLearningMemory.objects.all()
+    graph_select_related = ('user',)
 
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
+            if self.graph_enabled():
+                return []
             return UserLearningMemory.objects.none()
+        if self.graph_enabled():
+            return self.get_graph_repository().filter(
+                user=self.request.user,
+                order_by=self.get_graph_ordering(),
+                select_related=self.graph_select_related,
+            )
         return UserLearningMemory.objects.filter(user=self.request.user)
 
 
     @action(detail=False, methods=['get'])
     def current(self, request):
-        memory, _ = UserLearningMemory.objects.get_or_create(
+        memory, _ = get_or_create_memory(
             user=request.user,
             defaults={
                 'predicted_overall_band': 6.5,
@@ -49,12 +56,7 @@ class UserLearningMemoryViewSet(viewsets.ModelViewSet):
         Synthesizes user long-term memory via AI Engine Client boundary and updates UserLearningMemory record.
         """
         user = request.user
-        profile, _ = StudentProfile.objects.get_or_create(user=user)
-
-        mistakes = list(GrammarMistakeHistory.objects.filter(user=user).values('category', 'occurrence_count', 'original_text', 'corrected_text', 'is_resolved'))
-        vocab = list(VocabularyMastery.objects.filter(user=user).values('word_item__word', 'mastery_level', 'times_reviewed', 'times_correct'))
-        test_results = list(TestResult.objects.filter(user=user).values('skill', 'overall_band', 'sub_scores'))
-        practice_attempts = list(PracticeAttempt.objects.filter(user=user).values('module_type', 'score', 'accuracy_rate'))
+        profile, mistakes, vocab, test_results, practice_attempts = synthesis_inputs(user)
 
         user_profile_dict = {
             'target_overall_band': profile.target_overall_band,
@@ -73,18 +75,7 @@ class UserLearningMemoryViewSet(viewsets.ModelViewSet):
         )
         synthesis_data = synthesis_res.to_dict()
 
-        memory, _ = UserLearningMemory.objects.get_or_create(user=user)
-        memory.predicted_overall_band = synthesis_data.get('predicted_overall_band', 6.5)
-        memory.skill_mastery_vector = synthesis_data.get('skill_mastery_vector', {})
-        memory.retention_rate = synthesis_data.get('retention_rate', 0.85)
-        memory.weak_grammar_topics = synthesis_data.get('weak_grammar_topics', [])
-        memory.vocabulary_gaps = synthesis_data.get('vocabulary_gaps', [])
-        memory.critical_weaknesses = synthesis_data.get('critical_weaknesses', [])
-        memory.scheduled_reviews = synthesis_data.get('scheduled_reviews', [])
-        memory.remediation_plan = synthesis_data.get('remediation_plan', {})
-        memory.long_term_memory = synthesis_data.get('long_term_memory', {})
-        memory.ai_coach_notes = synthesis_data.get('ai_coach_notes', '')
-        memory.last_synthesis_at = timezone.now()
-        memory.save()
+        memory, _ = get_or_create_memory(user=user)
+        memory = apply_synthesis(memory, synthesis_data, timezone.now())
 
         return Response(UserLearningMemorySerializer(memory).data, status=status.HTTP_200_OK)

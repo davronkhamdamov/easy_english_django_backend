@@ -1,16 +1,11 @@
 import json
 from collections import defaultdict
 
-from django.db import transaction
-from django.db.models.functions import Lower
-from django.utils import timezone
 from rest_framework import serializers
 
-from django_app.features.grammar.models import GrammarMistakeHistory, GrammarTopicModel
-from django_app.features.identity.models import User
 from django_app.features.sentence_builder.services import sentence_prompt
-from django_app.features.vocabulary.models import WordBankItem
-from .models import ChatGPTLearningState, ChatGPTPracticeSession
+from . import store
+from .models import ChatGPTPracticeSession
 from .serializers import item_key
 
 GRAMMAR_LEARNED_USES = 10
@@ -26,9 +21,9 @@ def vocabulary_content(word):
 def create_session(user, selection, delivery='manual'):
     content = [
         vocabulary_content(word)
-        for word in WordBankItem.visible_to(user).filter(pk__in=selection['vocabulary_ids']).order_by('id')
+        for word in store.visible_words_by_ids(user, selection['vocabulary_ids'])
     ]
-    for topic in GrammarTopicModel.objects.filter(pk__in=selection['grammar_ids']).order_by('id'):
+    for topic in store.grammar_topics_by_ids(selection['grammar_ids']):
         content.append({
             'kind': 'grammar', 'content_id': topic.pk, 'label': topic.title,
             'cefr_level': topic.cefr_level, 'description': topic.description,
@@ -84,8 +79,7 @@ def create_session(user, selection, delivery='manual'):
                 '\nAfter saving, use get_grammar_progress for this lesson. Show the backend percentage '
                 'and learning status. The backend calculates both from distinct correct uses.'
             )
-    session.save()
-    return session
+    return store.persist_new_session(session)
 
 
 def create_sentence_session(user, word=None, selected_words=None):
@@ -93,14 +87,7 @@ def create_sentence_session(user, word=None, selected_words=None):
         content = [vocabulary_content(word)]
         exercise = sentence_prompt(word)
     else:
-        matching_words = (
-            WordBankItem.objects.filter(owner__isnull=True).annotate(normalized_word=Lower('word'))
-            .filter(normalized_word__in=[label.lower() for label in selected_words])
-            .order_by('pk')
-        )
-        words_by_label = {}
-        for match in matching_words:
-            words_by_label.setdefault(match.normalized_word, match)
+        words_by_label = store.words_by_normalized_label(selected_words)
         content = []
         for label in selected_words:
             match = words_by_label.get(label.lower())
@@ -134,14 +121,11 @@ def create_sentence_session(user, word=None, selected_words=None):
         + json.dumps(example, ensure_ascii=False)
         + '\n\nBackend exercise content:\n' + json.dumps(content, ensure_ascii=False)
     )
-    session.save()
-    return session
+    return store.persist_new_session(session)
 
 
 def _saved_report_sessions(user):
-    return ChatGPTPracticeSession.objects.filter(
-        user=user, imported_at__isnull=False, report__isnull=False,
-    ).order_by('-imported_at', '-pk')
+    return store.saved_report_sessions(user)
 
 
 def vocabulary_histories(user, words, *, offset=0, limit=None):
@@ -158,8 +142,8 @@ def vocabulary_histories(user, words, *, offset=0, limit=None):
     if not histories:
         return histories
 
-    sessions = _saved_report_sessions(user).values_list('pk', 'imported_at', 'report')
-    for session_id, imported_at, report in sessions.iterator():
+    for session in _saved_report_sessions(user):
+        session_id, imported_at, report = session.pk, session.imported_at, session.report
         matches = {}
         for item in report['items']:
             if item['kind'] == 'vocabulary':
@@ -199,8 +183,8 @@ def _grammar_progress_summary(correct_uses):
 
 def grammar_progress_by_topic(user):
     examples = defaultdict(set)
-    reports = _saved_report_sessions(user).values_list('report', flat=True)
-    for report in reports.iterator():
+    for session in _saved_report_sessions(user):
+        report = session.report
         for item in report['items']:
             if item['kind'] == 'grammar':
                 examples[item['content_id']].update(_correct_grammar_examples([item]))
@@ -211,11 +195,12 @@ def grammar_progress_by_topic(user):
 
 
 def grammar_progress(user, topic, offset=0, limit=0):
-    sessions = _saved_report_sessions(user).values_list('pk', 'imported_at', 'content', 'report')
     reports = []
     correct_examples = set()
     report_count = 0
-    for session_id, imported_at, content, report in sessions.iterator():
+    for session in _saved_report_sessions(user):
+        session_id, imported_at = session.pk, session.imported_at
+        content, report = session.content, session.report
         selected_topic = any(
             item['kind'] == 'grammar' and item['content_id'] == topic.pk for item in content
         )
@@ -257,55 +242,5 @@ def parse_report(value):
     return value
 
 
-@transaction.atomic
 def import_report(user, session_id, report):
-    # Serialize imports per user, including reports for different sessions updating the same items.
-    User.objects.select_for_update().get(pk=user.pk)
-    session = ChatGPTPracticeSession.objects.select_for_update().get(pk=session_id, user=user)
-    if session.report is not None:
-        if session.report != report:
-            return session, 'conflict'
-        return session, 'duplicate'
-
-    if session.content and 'sentence_builder' in session.content[0]:
-        targets = {item_key(item) for item in session.content}
-        if any(item['kind'] != 'vocabulary' or item_key(item) not in targets
-               for item in report['items']):
-            raise serializers.ValidationError({'items': 'Report only the target word for this Sentence Builder session.'})
-
-    word_ids = {item['content_id'] for item in report['items']
-                if item['kind'] == 'vocabulary' and item['content_id'] is not None}
-    if WordBankItem.visible_to(user).filter(pk__in=word_ids).count() != len(word_ids):
-        raise serializers.ValidationError({'items': 'One or more vocabulary items are unavailable.'})
-
-    for item in report['items']:
-        ChatGPTLearningState.objects.update_or_create(
-            user=user, kind=item['kind'], item_key=item_key(item),
-            defaults={
-                'label': item['label'], 'status': item['status'], 'latest_session': session,
-                'word_id': item['content_id'] if item['kind'] == 'vocabulary' else None,
-                'topic_id': item['content_id'] if item['kind'] == 'grammar' else None,
-            },
-        )
-        if item['kind'] == 'grammar':
-            for usage in item['usages']:
-                if usage['is_correct']:
-                    continue
-                mistake = GrammarMistakeHistory.objects.filter(
-                    user=user, category=item['label'][:100], source_module='chatgpt_practice',
-                    original_text=usage['original_text'],
-                ).order_by('pk').first()
-                if mistake is None:
-                    mistake = GrammarMistakeHistory(
-                        user=user, category=item['label'][:100], source_module='chatgpt_practice',
-                        original_text=usage['original_text'], occurrence_count=0,
-                    )
-                mistake.occurrence_count += 1
-                mistake.corrected_text = usage['corrected_text']
-                mistake.explanation = usage['explanation']
-                mistake.is_resolved = False
-                mistake.save()
-    session.report = report
-    session.imported_at = timezone.now()
-    session.save(update_fields=['report', 'imported_at'])
-    return session, 'imported'
+    return store.import_report_data(user, session_id, report)

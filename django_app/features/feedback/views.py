@@ -1,5 +1,6 @@
 import uuid
 
+from django.http import Http404
 from rest_framework import generics, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import JSONParser
@@ -12,6 +13,7 @@ from django_app.shared.permissions import IsGatewayAdmin
 
 from .models import FeedbackSubmission
 from .serializers import AdminFeedbackSerializer, FeedbackStatusSerializer, FeedbackSubmissionSerializer
+from .store import find_or_create_submission, get_submission, list_submissions, update_status
 
 
 class FeedbackSubmissionView(generics.GenericAPIView):
@@ -30,10 +32,11 @@ class FeedbackSubmissionView(generics.GenericAPIView):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         fields = serializer.validated_data
-        submission, created = FeedbackSubmission.objects.get_or_create(
+        submission, created = find_or_create_submission(
             user=request.user,
             request_id=request_id,
-            defaults={**fields, 'gateway_user_id': request.auth['gateway_user_id']},
+            gateway_user_id=request.auth['gateway_user_id'],
+            fields=fields,
         )
         if not created and any(getattr(submission, field) != value for field, value in fields.items()):
             return Response(
@@ -53,12 +56,10 @@ class AdminFeedbackListView(generics.ListAPIView):
     serializer_class = AdminFeedbackSerializer
 
     def get_queryset(self):
-        queryset = FeedbackSubmission.objects.all()
-        for field in ('category', 'status'):
-            value = self.request.query_params.get(field)
-            if value:
-                queryset = queryset.filter(**{field: value})
-        return queryset
+        return list_submissions(
+            category=self.request.query_params.get('category'),
+            status=self.request.query_params.get('status'),
+        )
 
 
 class AdminFeedbackStatusView(generics.GenericAPIView):
@@ -69,11 +70,13 @@ class AdminFeedbackStatusView(generics.GenericAPIView):
     queryset = FeedbackSubmission.objects.all()
 
     def patch(self, request, pk):
-        submission = self.get_object()
+        try:
+            submission = get_submission(pk)
+        except FeedbackSubmission.DoesNotExist:
+            raise Http404
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         new_status = serializer.validated_data['status']
         if new_status != submission.status:
-            submission.status = new_status
-            submission.save(update_fields=('status', 'updated_at'))
+            update_status(submission, new_status)
         return Response(AdminFeedbackSerializer(submission).data)

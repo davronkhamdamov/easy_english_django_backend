@@ -8,7 +8,25 @@ from uuid import uuid4
 
 from django.test import SimpleTestCase
 
+from .mcp.config import MCPConfig
+
 AVAILABLE = all(importlib.util.find_spec(name) for name in ('mcp', 'jwt', 'cryptography', 'httpx'))
+
+
+class MCPConfigTests(SimpleTestCase):
+    @patch.dict('os.environ', {
+        'EASY_ENGLISH_OAUTH_ISSUER': 'https://api.easy-english.test/',
+        'EASY_ENGLISH_OAUTH_JWKS_URL': 'https://api.easy-english.test/keys',
+    }, clear=True)
+    def test_allows_only_loopback_or_exact_compose_jwks_endpoint(self):
+        path = '/api/v1/chatgpt-practice/oauth/jwks/'
+        for url in ('http://127.0.0.1:8001' + path, 'http://django-backend:8001' + path):
+            with self.subTest(url=url), patch.dict('os.environ', {'EASY_ENGLISH_OAUTH_JWKS_FETCH_URL': url}):
+                self.assertEqual(MCPConfig.from_env().jwks_fetch_url, url)
+        for url in ('http://other-backend:8001' + path, 'http://django-backend:8001/other/keys'):
+            with self.subTest(url=url), patch.dict('os.environ', {'EASY_ENGLISH_OAUTH_JWKS_FETCH_URL': url}):
+                with self.assertRaises(ValueError):
+                    MCPConfig.from_env()
 
 
 @unittest.skipUnless(AVAILABLE, 'Install requirements-mcp.txt for OAuth and MCP transport tests.')
@@ -17,7 +35,6 @@ class OAuthVerifierTests(SimpleTestCase):
         import jwt
         from cryptography.hazmat.primitives.asymmetric import rsa
         from django_app.features.chatgpt_practice.mcp.auth import OAuthTokenVerifier
-        from django_app.features.chatgpt_practice.mcp.config import MCPConfig
         self.jwt = jwt
         self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.config = MCPConfig('https://mcp.easy-english.uz/mcp', 'https://auth.example.test', 'https://auth.example.test/keys')
@@ -75,7 +92,6 @@ class MCPTransportTests(SimpleTestCase):
     async def exercise_transport(self):
         import httpx
         from django_app.features.chatgpt_practice.mcp.auth import OAuthTokenVerifier, PracticeAccessToken
-        from django_app.features.chatgpt_practice.mcp.config import MCPConfig
         from django_app.features.chatgpt_practice.mcp.server import build_server
         config = MCPConfig('https://mcp.easy-english.uz/mcp', 'https://api.easy-english.test/', 'https://api.easy-english.test/keys')
         server = build_server(config)

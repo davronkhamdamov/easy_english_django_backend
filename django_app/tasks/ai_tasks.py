@@ -1,36 +1,40 @@
 from celery import shared_task
-from django.db import transaction
 from django.utils import timezone
 from django.contrib.auth import get_user_model
 
 from django_app.shared.tasks import BaseTask
 from django_app.shared.ai import AIEngineClient
-from django_app.features.identity.models import StudentProfile
-from django_app.features.grammar.models import GrammarMistakeHistory
-from django_app.features.vocabulary.models import VocabularyMastery
-from django_app.features.assessment.models import TestResult
-from django_app.features.practice.models import PracticeAttempt
-from django_app.features.personalization.models import UserLearningMemory
+from django_app.shared.graph import graph_backend_enabled
+from django_app.shared.graph_repository import GraphRepository
+from django_app.features.personalization.store import (
+    apply_synthesis,
+    get_or_create_memory,
+    synthesis_inputs,
+)
 
 User = get_user_model()
+
+
+def _get_user(user_id):
+    if graph_backend_enabled():
+        try:
+            return GraphRepository(User).get_by_pk(user_id)
+        except User.DoesNotExist:
+            return None
+    return User.objects.filter(id=user_id).first()
 
 
 @shared_task(base=BaseTask, bind=True, name='django_app.tasks.ai_tasks.async_synthesize_learning_memory')
 def async_synthesize_learning_memory(self, user_id: str, request_id: str = None):
     """
-    Asynchronous Celery task for synthesizing student learning memory via AI Engine Client.
-    Idempotently updates UserLearningMemory record in PostgreSQL.
+    Asynchronously synthesizes student learning memory via AI Engine Client.
+    Idempotently updates UserLearningMemory in the configured graph backend.
     """
-    user = User.objects.filter(id=user_id).first()
+    user = _get_user(user_id)
     if not user:
         raise ValueError(f"User with ID {user_id} does not exist.")
 
-    profile, _ = StudentProfile.objects.get_or_create(user=user)
-
-    mistakes = list(GrammarMistakeHistory.objects.filter(user=user).values('category', 'occurrence_count', 'original_text', 'corrected_text', 'is_resolved'))
-    vocab = list(VocabularyMastery.objects.filter(user=user).values('word_item__word', 'mastery_level', 'times_reviewed', 'times_correct'))
-    test_results = list(TestResult.objects.filter(user=user).values('skill', 'overall_band', 'sub_scores'))
-    practice_attempts = list(PracticeAttempt.objects.filter(user=user).values('module_type', 'score', 'accuracy_rate'))
+    profile, mistakes, vocab, test_results, practice_attempts = synthesis_inputs(user)
 
     user_profile_dict = {
         'target_overall_band': profile.target_overall_band,
@@ -49,20 +53,8 @@ def async_synthesize_learning_memory(self, user_id: str, request_id: str = None)
     )
     data = synthesis_res.to_dict()
 
-    with transaction.atomic():
-        memory, _ = UserLearningMemory.objects.select_for_update().get_or_create(user=user)
-        memory.predicted_overall_band = data.get('predicted_overall_band', 6.5)
-        memory.skill_mastery_vector = data.get('skill_mastery_vector', {})
-        memory.retention_rate = data.get('retention_rate', 0.85)
-        memory.weak_grammar_topics = data.get('weak_grammar_topics', [])
-        memory.vocabulary_gaps = data.get('vocabulary_gaps', [])
-        memory.critical_weaknesses = data.get('critical_weaknesses', [])
-        memory.scheduled_reviews = data.get('scheduled_reviews', [])
-        memory.remediation_plan = data.get('remediation_plan', {})
-        memory.long_term_memory = data.get('long_term_memory', {})
-        memory.ai_coach_notes = data.get('ai_coach_notes', '')
-        memory.last_synthesis_at = timezone.now()
-        memory.save()
+    memory, _ = get_or_create_memory(user=user)
+    memory = apply_synthesis(memory, data, timezone.now())
 
     return {
         'status': 'success',

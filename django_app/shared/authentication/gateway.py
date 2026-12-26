@@ -5,6 +5,9 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from rest_framework import authentication, exceptions
 
+from django_app.shared.graph import graph_backend_enabled
+from django_app.shared.graph_repository import GraphRepository
+
 logger = logging.getLogger(__name__)
 User = get_user_model()
 
@@ -55,6 +58,11 @@ class GatewayHeaderAuthentication(authentication.BaseAuthentication):
             or ''
         ).strip()
         roles = [r.strip().lower() for r in roles_str.split(',') if r.strip()] if roles_str else []
+
+        if graph_backend_enabled():
+            return self._authenticate_graph(
+                request, user_id_str, user_uuid, is_uuid, email, roles
+            )
 
         # 4. Resolve or Lazily Synchronize Django User
         user = None
@@ -134,10 +142,74 @@ class GatewayHeaderAuthentication(authentication.BaseAuthentication):
 
         return (user, auth_data)
 
+    def _authenticate_graph(self, request, user_id_str, user_uuid, is_uuid, email, roles):
+        """Resolve/lazily create the identity in Neo4j instead of SQL."""
+        from django_app.features.identity.models import StudentProfile
+
+        repository = GraphRepository(User)
+        user = None
+        if is_uuid:
+            user = repository.first(id=user_uuid)
+        if not user:
+            user = repository.first(username=user_id_str)
+        if not user and not is_uuid:
+            user = repository.first(id=user_uuid)
+        if not user and email:
+            user = repository.first(email__iexact=email)
+
+        if not user:
+            if is_uuid:
+                username = email if email else f"user_{str(user_uuid)[:8]}"
+            else:
+                username = user_id_str
+            if repository.exists(username=username):
+                username = f"{username}_{str(user_uuid)[:4]}"
+
+            user_email = email if email else f"{username}@gateway.local"
+            if repository.exists(email__iexact=user_email):
+                user_email = f"{username}_{str(user_uuid)[:4]}@gateway.local"
+            try:
+                user = repository.create(
+                    id=user_uuid,
+                    email=user_email,
+                    username=username,
+                    password='',
+                    first_name='',
+                    last_name='',
+                )
+                logger.info("Created graph User from Go gateway identity: %s (%s)", user.id, user.username)
+            except Exception as exc:
+                logger.warning("Could not persist graph user %s (%s). Creating proxy User object.", user_id_str, exc)
+                user = User(id=user_uuid, email=user_email, username=username, is_active=True)
+        elif email and user.email != email:
+            try:
+                repository.update(user, email=email)
+            except Exception as exc:
+                logger.warning("Could not update graph user email: %s", exc)
+
+        if getattr(user, '_state', None) and not user._state.adding:
+            try:
+                profile_repository = GraphRepository(StudentProfile)
+                if not profile_repository.exists(user=user):
+                    profile_repository.create(user=user)
+            except Exception as exc:
+                logger.warning("Could not ensure graph StudentProfile for user %s: %s", user.id, exc)
+
+        user.gateway_id = user_id_str
+        user.user_roles = roles
+        user.roles = roles
+        request.user_roles = roles
+        request.gateway_authenticated = True
+        auth_data = {
+            'roles': roles,
+            'gateway_authenticated': True,
+            'gateway_user_id': user_id_str,
+        }
+        return (user, auth_data)
+
     def authenticate_header(self, request):
         """
         Returns a WWW-Authenticate header string so DRF returns HTTP 401 Unauthorized
         instead of HTTP 403 Forbidden when authentication credentials are missing.
         """
         return 'Bearer realm="api"'
-

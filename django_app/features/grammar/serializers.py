@@ -2,8 +2,17 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers
 
+from django_app.shared.graph_repository import GraphRepository
+
 from .breakdown_services import bind_lesson_references, save_bindings
 from .models import GrammarLessonCategoryModel, GrammarTopicModel, UserGrammarTopicProgress, GrammarMistakeHistory
+from .store import (
+    category_exists,
+    category_name_taken,
+    next_category_id,
+    next_topic_id,
+    using_graph,
+)
 
 
 def exercises_with_ids(exercises):
@@ -26,7 +35,22 @@ class GrammarLessonCategorySerializer(serializers.ModelSerializer):
         fields = ['id', 'name', 'description', 'icon_name', 'order_index']
         read_only_fields = ['id']
 
+    def validate_name(self, value):
+        if using_graph() and category_name_taken(
+            value, exclude_id=self.instance.pk if self.instance is not None else None
+        ):
+            raise serializers.ValidationError('A lesson category with this name already exists.')
+        return value
+
     def create(self, validated_data):
+        if using_graph():
+            name = validated_data['name'].strip()
+            candidate = next_category_id(name)
+            return GraphRepository(GrammarLessonCategoryModel).create(
+                id=candidate,
+                name=name,
+                **{k: v for k, v in validated_data.items() if k != 'name'},
+            )
         from django.utils.text import slugify
         name = validated_data['name'].strip()
         base = slugify(name)[:50] or 'lessons'
@@ -62,7 +86,7 @@ class GrammarTopicSerializer(serializers.ModelSerializer):
         return exercises_with_ids(exercises)
 
     def validate_type(self, value):
-        if not GrammarLessonCategoryModel.objects.filter(id=value).exists():
+        if not category_exists(value):
             raise serializers.ValidationError('Choose an existing lesson category.')
         return value
 
@@ -85,37 +109,59 @@ class GrammarTopicSerializer(serializers.ModelSerializer):
     def get_exercises(self, obj):
         return exercises_with_ids(obj.exercises_data)
 
-    @transaction.atomic
     def create(self, validated_data):
         refresh = validated_data.pop('refresh_grammar_breakdowns', False)
-        revisions = bind_lesson_references(validated_data.get('markdown_content', ''), refresh=refresh)
-        if not validated_data.get('id'):
-            from django.utils.text import slugify
-            title = validated_data.get('title', 'topic')
-            slug = slugify(title).replace('-', '_')
-            base_id = f"g_{slug[:40]}" if slug else "g_grammar_topic"
-            candidate_id = base_id
-            counter = 1
-            while GrammarTopicModel.objects.filter(id=candidate_id).exists():
-                candidate_id = f"{base_id}_{counter}"
-                counter += 1
-            validated_data['id'] = candidate_id
-        lesson = super().create(validated_data)
-        if revisions:
-            save_bindings(lesson, revisions)
-        return lesson
+        if using_graph():
+            revisions = bind_lesson_references(
+                validated_data.get('markdown_content', ''), refresh=refresh
+            )
+            if not validated_data.get('id'):
+                validated_data['id'] = next_topic_id(validated_data.get('title', 'topic'))
+            repository = GraphRepository(GrammarTopicModel)
+            lesson = repository.create(**validated_data)
+            try:
+                if revisions:
+                    save_bindings(lesson, revisions)
+            except Exception:
+                repository.delete(lesson)
+                raise
+            return lesson
+        with transaction.atomic():
+            revisions = bind_lesson_references(
+                validated_data.get('markdown_content', ''), refresh=refresh
+            )
+            if not validated_data.get('id'):
+                validated_data['id'] = next_topic_id(validated_data.get('title', 'topic'))
+            lesson = super().create(validated_data)
+            if revisions:
+                save_bindings(lesson, revisions)
+            return lesson
 
-    @transaction.atomic
     def update(self, instance, validated_data):
-        instance = get_object_or_404(GrammarTopicModel.objects.select_for_update(), pk=instance.pk)
-        refresh = validated_data.pop('refresh_grammar_breakdowns', False)
-        if 'id' in validated_data and validated_data['id'] != instance.pk:
-            raise serializers.ValidationError({'id': 'The lesson ID cannot be changed.'})
-        markdown = validated_data.get('markdown_content', instance.markdown_content)
-        if refresh or markdown != instance.markdown_content:
-            revisions = bind_lesson_references(markdown, instance.pk, refresh=refresh)
-            save_bindings(instance, revisions)
-        return super().update(instance, validated_data)
+        if using_graph():
+            repository = GraphRepository(GrammarTopicModel)
+            instance = repository.get_by_pk(instance.pk)
+            refresh = validated_data.pop('refresh_grammar_breakdowns', False)
+            if 'id' in validated_data and validated_data['id'] != instance.pk:
+                raise serializers.ValidationError({'id': 'The lesson ID cannot be changed.'})
+            markdown = validated_data.get('markdown_content', instance.markdown_content)
+            revisions = None
+            if refresh or markdown != instance.markdown_content:
+                revisions = bind_lesson_references(markdown, instance.pk, refresh=refresh)
+            instance = repository.update(instance, **validated_data)
+            if revisions is not None:
+                save_bindings(instance, revisions)
+            return instance
+        with transaction.atomic():
+            instance = get_object_or_404(GrammarTopicModel.objects.select_for_update(), pk=instance.pk)
+            refresh = validated_data.pop('refresh_grammar_breakdowns', False)
+            if 'id' in validated_data and validated_data['id'] != instance.pk:
+                raise serializers.ValidationError({'id': 'The lesson ID cannot be changed.'})
+            markdown = validated_data.get('markdown_content', instance.markdown_content)
+            if refresh or markdown != instance.markdown_content:
+                revisions = bind_lesson_references(markdown, instance.pk, refresh=refresh)
+                save_bindings(instance, revisions)
+            return super().update(instance, validated_data)
 
 
 class GrammarTopicSummarySerializer(serializers.ModelSerializer):

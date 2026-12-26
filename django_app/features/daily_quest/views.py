@@ -2,16 +2,14 @@ from django_app.shared.permissions import IsGatewayAdmin
 import calendar
 from datetime import date as dt_date, datetime
 from django.utils import timezone
-from django.db.models import Count
 from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from drf_yasg.utils import swagger_auto_schema
 
+from . import store
 from .services import DailyQuestService
 from .serializers import DailyQuestResponseSerializer
-from .models import DailyQuestRecord, DailyQuestSchedule, UserStreak
-from django_app.features.practice.models import PracticeContent
 
 
 class DailyQuestViewSet(viewsets.ViewSet):
@@ -74,20 +72,11 @@ class DailyQuestViewSet(viewsets.ViewSet):
         # Query schedules for this month
         schedules = {
             s.date: s
-            for s in DailyQuestSchedule.objects.filter(date__gte=start_date, date__lte=end_date)
+            for s in store.schedules_between(start_date, end_date)
         }
 
         # Query solved counts per day
-        solved_counts_qs = (
-            DailyQuestRecord.objects.filter(
-                date__gte=start_date,
-                date__lte=end_date,
-                is_completed=True
-            )
-            .values('date')
-            .annotate(solved_count=Count('id'))
-        )
-        solved_map = {row['date']: row['solved_count'] for row in solved_counts_qs}
+        solved_map = store.completed_quest_counts(start_date, end_date)
 
         days_list = []
         total_solvers = 0
@@ -148,7 +137,7 @@ class DailyQuestViewSet(viewsets.ViewSet):
                 'questions': questions,
             })
 
-        active_streaks = UserStreak.objects.filter(current_streak__gt=0).count()
+        active_streaks = store.count_active_streaks()
         avg_solvers = round(total_solvers / num_days, 1) if num_days > 0 else 0
 
         return Response({
@@ -177,11 +166,8 @@ class DailyQuestViewSet(viewsets.ViewSet):
         else:
             target_date = timezone.now().date()
 
-        sched = DailyQuestSchedule.objects.filter(date=target_date).first()
-        solved_records = DailyQuestRecord.objects.filter(
-            date=target_date,
-            is_completed=True
-        ).select_related('user').order_by('-completed_at')[:50]
+        sched = store.get_schedule(target_date)
+        solved_records = store.solved_records_for_day(target_date, limit=50)
 
         solvers = []
         for rec in solved_records:
@@ -275,24 +261,23 @@ class DailyQuestViewSet(viewsets.ViewSet):
         # If admin created a new question and requested to save to library, or if content store should be synced
         save_to_library = data.get('save_to_library', False)
         if save_to_library and not target_id:
-            try:
-                new_item = PracticeContent.objects.create(
-                    id=f'quest_{target_date.isoformat()}_{quest_type}',
-                    title=title,
-                    module=quest_type,
-                    difficulty=difficulty,
-                    is_published=True,
-                    payload={'question_prompt': subtitle, 'passage_text': passage_text,
-                             'audio_url': audio_url, 'transcript': transcript,
-                             'questions': questions, 'duration_mins': duration_mins},
-                )
+            content_id = f'quest_{target_date.isoformat()}_{quest_type}'
+            new_item = store.create_library_practice_content(
+                content_id,
+                title=title,
+                module=quest_type,
+                difficulty=difficulty,
+                is_published=True,
+                payload={'question_prompt': subtitle, 'passage_text': passage_text,
+                         'audio_url': audio_url, 'transcript': transcript,
+                         'questions': questions, 'duration_mins': duration_mins},
+            )
+            if new_item is not None:
                 target_id = new_item.id
-            except Exception:
-                pass
 
-        sched, created = DailyQuestSchedule.objects.update_or_create(
-            date=target_date,
-            defaults={
+        sched, created = store.upsert_schedule(
+            target_date,
+            {
                 'quest_type': quest_type,
                 'title': title,
                 'subtitle': subtitle,
@@ -304,14 +289,12 @@ class DailyQuestViewSet(viewsets.ViewSet):
                 'audio_url': audio_url,
                 'transcript': transcript,
                 'questions': questions,
-            }
+            },
         )
 
         # Update uncompleted daily quest records for this date
-        DailyQuestRecord.objects.filter(
-            date=target_date,
-            is_completed=False
-        ).update(
+        store.update_pending_quests(
+            target_date,
             quest_type=quest_type,
             title=title,
             subtitle=subtitle,
@@ -350,14 +333,12 @@ class DailyQuestViewSet(viewsets.ViewSet):
         except ValueError:
             return Response({'error': 'Invalid date format, expected YYYY-MM-DD'}, status=status.HTTP_400_BAD_REQUEST)
 
-        DailyQuestSchedule.objects.filter(date=target_date).delete()
+        store.delete_schedule(target_date)
 
         # Re-sync uncompleted records to default
         q_type = DailyQuestService.resolve_today_quest_type(target_date)
-        DailyQuestRecord.objects.filter(
-            date=target_date,
-            is_completed=False
-        ).update(
+        store.update_pending_quests(
+            target_date,
             quest_type=q_type,
             title='1 Listening Test' if q_type == 'listening' else '1 Reading Test',
             subtitle='Section 1 Practice • ~12 mins' if q_type == 'listening' else 'Academic Passage • ~15 mins',

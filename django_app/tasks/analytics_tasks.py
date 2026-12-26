@@ -5,12 +5,18 @@ from django.utils import timezone
 from django.contrib.auth import get_user_model
 
 from django_app.shared.tasks import BaseTask
-from django_app.features.analytics.models import LearningActivity
+from django_app.features.analytics import store
 from django_app.features.analytics.services import AnalyticsService
-from django_app.features.practice.models import PracticeAttempt
-from django_app.features.assessment.models import MockExamResultModel
 
 User = get_user_model()
+
+
+def _lookup_user(user_id):
+    if store.using_graph():
+        from django_app.shared.graph_repository import GraphRepository
+
+        return GraphRepository(User).first(id=user_id)
+    return User.objects.filter(id=user_id).first()
 
 
 @shared_task(base=BaseTask, bind=True, name='django_app.tasks.analytics_tasks.async_aggregate_daily_summary')
@@ -19,7 +25,7 @@ def async_aggregate_daily_summary(self, user_id: str, date_str: str = None, requ
     Asynchronously aggregates daily practice attempts, study duration, accuracy, and event counts
     into AnalyticsDailySummary. Idempotent & deterministic (prevents double-counting).
     """
-    user = User.objects.filter(id=user_id).first()
+    user = _lookup_user(user_id)
     if not user:
         raise ValueError(f"User with ID {user_id} does not exist.")
 
@@ -33,7 +39,7 @@ def async_aggregate_daily_summary(self, user_id: str, date_str: str = None, requ
         'aggregation_engine': 'Celery Analytics Worker',
         'updated_at': timezone.now().isoformat(),
     }
-    summary.save(update_fields=['summary_data', 'updated_at'])
+    store.save_daily_summary(summary, update_fields=['summary_data', 'updated_at'])
 
     return {
         'status': 'success',
@@ -53,15 +59,7 @@ def aggregate_all_daily_summaries(self):
     today = timezone.now().date()
     day_start = timezone.make_aware(datetime.datetime.combine(today, time.min))
     day_end = day_start + timezone.timedelta(days=1)
-    active_user_ids = set(PracticeAttempt.objects.filter(
-        created_at__gte=day_start, created_at__lt=day_end
-    ).values_list('user_id', flat=True).distinct())
-    active_user_ids.update(LearningActivity.objects.filter(
-        occurred_at__gte=day_start, occurred_at__lt=day_end
-    ).values_list('user_id', flat=True).distinct())
-    active_user_ids.update(MockExamResultModel.objects.filter(
-        created_at__gte=day_start, created_at__lt=day_end
-    ).values_list('user_id', flat=True).distinct())
+    active_user_ids = store.active_user_ids_between(day_start, day_end)
 
     enqueued = 0
     for uid in active_user_ids:

@@ -5,6 +5,7 @@ from rest_framework import serializers
 
 from .directives import ID_PATTERN
 from .models import GrammarBreakdown, GrammarBreakdownRevision
+from .store import breakdown_exists
 
 
 CEFR_LEVELS = ('A1', 'A2', 'B1', 'B2', 'C1', 'C2')
@@ -181,7 +182,7 @@ class BreakdownInputSerializer(BreakdownContentSerializer):
     def validate_id(self, value):
         if self.instance and value != self.instance.pk:
             raise serializers.ValidationError('The ID cannot be changed.')
-        if not self.instance and GrammarBreakdown.objects.filter(pk=value).exists():
+        if not self.instance and breakdown_exists(value):
             raise serializers.ValidationError('A breakdown with this ID already exists.')
         return value
 

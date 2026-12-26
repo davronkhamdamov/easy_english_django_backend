@@ -2,8 +2,9 @@ import uuid
 import logging
 from django.db import transaction
 from django.utils import timezone
-from django_app.features.identity.models import User, StudentProfile
+from django_app.features.identity.models import User
 from .models import PracticeAttempt
+from . import store
 from django_app.shared.events.bus import EventBus
 
 
@@ -100,25 +101,38 @@ class PracticeAttemptService:
             metadata=metadata
         )
         if client_event_id:
-            attempt, created = PracticeAttempt.objects.get_or_create(
-                user=user, client_event_id=client_event_id,
-                defaults=attempt_values,
-            )
-            if not created:
-                return attempt
+            if store.using_graph():
+                existing = store.find_attempt_by_client_event(user, client_event_id)
+                if existing is not None:
+                    return existing
+                attempt = store.create_attempt(
+                    user=user,
+                    client_event_id=client_event_id,
+                    **attempt_values,
+                )
+            else:
+                attempt, created = PracticeAttempt.objects.get_or_create(
+                    user=user, client_event_id=client_event_id,
+                    defaults=attempt_values,
+                )
+                if not created:
+                    return attempt
         else:
-            attempt = PracticeAttempt.objects.create(
-                user=user, client_event_id=None, **attempt_values
-            )
+            if store.using_graph():
+                attempt = store.create_attempt(
+                    user=user, client_event_id=None, **attempt_values
+                )
+            else:
+                attempt = PracticeAttempt.objects.create(
+                    user=user, client_event_id=None, **attempt_values
+                )
 
         from django_app.features.analytics.services import AnalyticsService
         AnalyticsService.schedule_daily_summary(user.pk, timezone.localdate())
 
         try:
-            profile, _ = StudentProfile.objects.get_or_create(user=user)
             today = timezone.now().date()
-            profile.last_active_date = today
-            profile.save()
+            store.touch_last_active_date(user, today)
         except Exception:
             logging.getLogger(__name__).exception('Failed to update student last-active date')
 

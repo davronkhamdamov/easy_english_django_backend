@@ -7,15 +7,20 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 from django.conf import settings
-from django.db import IntegrityError, transaction
-from django.db.models import Q
 from django.urls import path
 from django.utils import timezone
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from .models import TelegramMembershipLink
+from .telegram_store import (
+    get_link,
+    get_or_create_link,
+    link_telegram_user,
+    record_exit,
+    set_link_challenge,
+    telegram_account_linked,
+)
 
 CHANNEL = '@easyenglishapp'
 CHANNEL_CHAT_ID = -1003742424124
@@ -73,7 +78,7 @@ def membership(request):
     if not telegram_ready():
         return Response({'detail': 'Telegram verification is unavailable.'}, status=503)
 
-    link = TelegramMembershipLink.objects.filter(user=request.user).first()
+    link = get_link(request.user)
     if link and link.telegram_user_id:
         try:
             allowed = is_channel_member(link.telegram_user_id)
@@ -91,11 +96,12 @@ def membership(request):
 
     result = {'allowed': False, 'linked': False, 'channel_url': CHANNEL_URL}
     if request.method == 'POST':
-        link, _ = TelegramMembershipLink.objects.get_or_create(user=request.user)
+        link, _ = get_or_create_link(request.user)
         challenge = secrets.token_urlsafe(24)
-        changed = TelegramMembershipLink.objects.filter(pk=link.pk, telegram_user_id__isnull=True).update(
-            challenge=challenge,
-            challenge_expires_at=timezone.now() + timedelta(minutes=10),
+        changed = set_link_challenge(
+            link,
+            challenge,
+            timezone.now() + timedelta(minutes=10),
         )
         if changed:
             result['bot_url'] = f'https://t.me/{settings.TELEGRAM_BOT_USERNAME}?start={challenge}'
@@ -146,10 +152,7 @@ def record_membership_exit(change):
 
     telegram_user_id = current['user']['id']
     left_at = datetime.fromtimestamp(change['date'], tz=datetime_timezone.utc)
-    TelegramMembershipLink.objects.filter(
-        Q(last_left_at__isnull=True) | Q(last_left_at__lt=left_at),
-        telegram_user_id=telegram_user_id,
-    ).update(last_left_at=left_at)
+    record_exit(telegram_user_id, left_at)
 
 
 def membership_prompt(user_id):
@@ -180,7 +183,7 @@ def handle_telegram_update(update):
         if type(user_id) is not int or not 0 < user_id < 2**52 or not isinstance(callback_id, str):
             return None
 
-        if not TelegramMembershipLink.objects.filter(telegram_user_id=user_id).exists():
+        if not telegram_account_linked(user_id):
             text = 'Open the bot from Easy English to connect your account first.'
         else:
             try:
@@ -213,7 +216,7 @@ def handle_telegram_update(update):
     if not 0 < user_id < 2**52 or chat.get('id') != user_id:
         return None
     if text in ('/start', '/start join'):
-        if TelegramMembershipLink.objects.filter(telegram_user_id=user_id).exists():
+        if telegram_account_linked(user_id):
             return membership_prompt(user_id)
         return {
             'method': 'sendMessage',
@@ -224,20 +227,14 @@ def handle_telegram_update(update):
     if not match:
         return None
 
-    try:
-        with transaction.atomic():
-            linked = TelegramMembershipLink.objects.filter(
-                challenge=match[1],
-                challenge_expires_at__gt=timezone.now(),
-                telegram_user_id__isnull=True,
-            ).update(telegram_user_id=user_id, challenge=None, challenge_expires_at=None)
-    except IntegrityError:
+    link_result = link_telegram_user(match[1], user_id, timezone.now())
+    if link_result == 'conflict':
         return {
             'method': 'sendMessage',
             'chat_id': user_id,
             'text': 'This Telegram account is already linked to another Easy English account.',
         }
-    if linked or TelegramMembershipLink.objects.filter(telegram_user_id=user_id).exists():
+    if link_result == 'linked' or telegram_account_linked(user_id):
         return membership_prompt(user_id)
     return {
         'method': 'sendMessage',

@@ -4,6 +4,7 @@ from django_app.features.assessment.models import PlacementDiagnosticResult
 from django_app.features.personalization.models import UserLearningMemory
 from django_app.features.vocabulary.models import VocabularyMastery
 from django_app.features.practice.models import PracticeAttempt
+from .store import get_plan_inputs
 
 
 class LearningPathEngine:
@@ -13,13 +14,11 @@ class LearningPathEngine:
     """
     @staticmethod
     def generate_plans(user):
-        profile, _ = StudentProfile.objects.get_or_create(user=user)
         now = timezone.now()
         today_date = now.date()
         tomorrow_date = today_date + timezone.timedelta(days=1)
 
-        diagnostic = PlacementDiagnosticResult.objects.filter(user=user).order_by('-created_at').first()
-        memory = UserLearningMemory.objects.filter(user=user).first()
+        profile, diagnostic, memory, due_vocab_count, completed_modules = get_plan_inputs(user, now)
 
         weak_topics = []
         if memory and memory.weak_grammar_topics:
@@ -29,12 +28,8 @@ class LearningPathEngine:
         else:
             weak_topics = ['Conditionals & Mixed Clauses', 'Complex Sentence Structures', 'Academic Collocations']
 
-        due_vocab_count = VocabularyMastery.objects.filter(user=user, next_review_at__lte=now).count()
         if due_vocab_count == 0:
             due_vocab_count = 15
-
-        attempts_today = PracticeAttempt.objects.filter(user=user, created_at__date=today_date)
-        completed_modules = set(attempts_today.values_list('module_type', flat=True))
 
         daily_mins = profile.daily_goal_minutes or 30
 

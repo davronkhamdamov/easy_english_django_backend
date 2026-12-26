@@ -1,6 +1,9 @@
 from django.db.models import Q
 from django.core.paginator import Paginator
 
+from django_app.shared.graph import graph_backend_enabled
+from django_app.shared.graph_repository import GraphRepository
+
 try:
     from django.contrib.postgres.search import SearchVector, SearchQuery, SearchRank, TrigramSimilarity
     HAS_POSTGRES_SEARCH = True
@@ -147,6 +150,9 @@ class SearchEngineService:
     def search_by_model(cls, config, query, limit=20):
         model_class = config['model']
         search_fields = config['search_fields']
+
+        if graph_backend_enabled():
+            return cls._search_by_model_graph(config, query, limit)
         
         qs = model_class.objects.all()
         if model_class is WordBankItem:
@@ -197,6 +203,30 @@ class SearchEngineService:
         return results
 
     @classmethod
+    def _search_by_model_graph(cls, config, query, limit=20):
+        if not query:
+            return []
+        model_class = config['model']
+        repository = GraphRepository(model_class)
+        matched = {}
+        for field in config['search_fields']:
+            lookups = {f'{field}__icontains': query}
+            if model_class is WordBankItem:
+                lookups['owner__isnull'] = True
+            rows = repository.filter(limit=limit, **lookups)
+            for obj in rows:
+                if obj.pk in matched:
+                    continue
+                matched[obj.pk] = cls._format_result(
+                    obj, config, 1.0 / (len(matched) + 1)
+                )
+                if len(matched) >= limit:
+                    break
+            if len(matched) >= limit:
+                break
+        return list(matched.values())
+
+    @classmethod
     def _format_result(cls, obj, config, relevance_score):
         title = getattr(obj, config.get('title_field'), '')
         if isinstance(title, list) and title:
@@ -228,6 +258,16 @@ class SearchEngineService:
     def suggest(cls, query, limit=5):
         if not query or len(query) < 2:
             return []
+
+        if graph_backend_enabled():
+            words = GraphRepository(WordBankItem).filter(
+                word__istartswith=query, owner__isnull=True, limit=limit
+            )
+            grammar = GraphRepository(GrammarTopicModel).filter(
+                title__istartswith=query, limit=limit
+            )
+            suggestions = [word.word for word in words] + [topic.title for topic in grammar]
+            return list(dict.fromkeys(suggestions))[:limit]
             
         suggestions = []
         

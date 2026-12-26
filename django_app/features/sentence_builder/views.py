@@ -1,19 +1,26 @@
-from rest_framework import viewsets, permissions, serializers, status
+from rest_framework import permissions, serializers, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from django_app.shared.ai.exceptions import AIEngineError
+from django_app.shared.graph_views import GraphModelViewSet
 
 from .models import SentenceBuilderSubmissionModel
 from .serializers import FreeSentenceSerializer, SentenceBuilderSubmissionSerializer
 from .services import check_free_sentence, select_sentence_word, sentence_prompt
 
 
-class SentenceBuilderViewSet(viewsets.ModelViewSet):
+class SentenceBuilderViewSet(GraphModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = SentenceBuilderSubmissionSerializer
+    queryset = SentenceBuilderSubmissionModel.objects.all()
+    graph_select_related = ('user', 'prompt')
 
     def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
+        if not self.graph_enabled():
+            return serializer.save(user=self.request.user)
+        data = dict(serializer.validated_data)
+        data['user'] = self.request.user
+        serializer.instance = self.get_graph_repository().create(**data)
 
     @action(detail=False, methods=['post'], url_path='free-check')
     def free_check(self, request):
@@ -29,7 +36,15 @@ class SentenceBuilderViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False) or not self.request.user.is_authenticated:
+            if self.graph_enabled():
+                return []
             return SentenceBuilderSubmissionModel.objects.none()
+        if self.graph_enabled():
+            return self.get_graph_repository().filter(
+                user=self.request.user,
+                order_by='-created_at',
+                select_related=self.graph_select_related,
+            )
         return SentenceBuilderSubmissionModel.objects.filter(user=self.request.user).order_by('-created_at')
 
 
