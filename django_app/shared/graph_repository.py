@@ -21,10 +21,10 @@ from typing import Any, Mapping, Sequence
 
 from django.db.models.deletion import ProtectedError, RestrictedError
 from django.db.models.fields.reverse_related import ManyToOneRel, OneToOneRel
-from django.db import models
+from django.db import IntegrityError, models
 
 from . import graph
-from .graph import GraphClient, get_graph_client
+from .graph import GraphClient, GraphTransaction, get_graph_client
 
 
 class GraphQueryError(NotImplementedError):
@@ -308,7 +308,7 @@ class _QueryCompiler:
 class GraphRepository:
     """Persistence helper for one Django model on the Neo4j row graph."""
 
-    def __init__(self, model: type[models.Model], client: GraphClient | None = None) -> None:
+    def __init__(self, model: type[models.Model], client: GraphClient | GraphTransaction | None = None) -> None:
         self.model = model
         self.meta = _model_meta(model)
         self.client = client or get_graph_client()
@@ -511,33 +511,37 @@ class GraphRepository:
             )
         return edges
 
-    def _refresh_foreign_keys(self, instance: models.Model, *, remove_existing: bool) -> None:
-        key = graph.row_key(self.meta.table, [graph.encode_value(getattr(instance, self.meta.pk.attname))])
+    def _refresh_foreign_keys(
+        self, client: GraphTransaction, instance: models.Model, key: str, *, remove_existing: bool,
+    ) -> None:
         edges = self._foreign_key_edges(instance)
         if remove_existing:
-            self.client.query(
+            client.query(
                 "MATCH (n:Row {_key: $key})-[r:FK]->() DELETE r",
                 {"key": key},
             )
         if edges:
-            self.client.query(
+            rows = client.query(
                 "MATCH (n:Row {_key: $key}) "
                 "UNWIND $edges AS edge "
                 "MATCH (p:Row {_key: edge.parent}) "
                 "MERGE (n)-[r:FK {column: edge.column}]->(p) "
-                "SET r.name = edge.name",
+                "SET r.name = edge.name RETURN count(r) AS linked",
                 {"key": key, "edges": edges},
             )
+            if rows[0]["linked"] != len(edges):
+                raise IntegrityError(f"A foreign key target for {self.model.__name__} does not exist")
 
     def create(self, **kwargs: Any) -> models.Model:
         instance = self.model(**kwargs)
         self._prepare_for_write(instance, add=True)
         props = self._row_properties(instance)
-        self.client.query(
-            f"CREATE (n:Row:{_cypher_ident(self.meta.label)}) SET n = $props",
-            {"props": props},
-        )
-        self._refresh_foreign_keys(instance, remove_existing=False)
+        with self.client.atomic() as client:
+            client.query(
+                f"CREATE (n:Row:{_cypher_ident(self.meta.label)}) SET n = $props",
+                {"props": props},
+            )
+            self._refresh_foreign_keys(client, instance, props["_key"], remove_existing=False)
         instance._state.adding = False
         return instance
 
@@ -547,24 +551,20 @@ class GraphRepository:
         self._prepare_for_write(instance, add=False)
         props = self._row_properties(instance)
         key = props["_key"]
-        rows = self.client.query(
-            f"MATCH (n:Row:{_cypher_ident(self.meta.label)} {{_key: $key}}) "
-            "SET n = $props RETURN count(n) AS matched",
-            {"key": key, "props": props},
-        )
-        if not rows or int(rows[0]["matched"]) == 0:
-            raise self.model.DoesNotExist(
-                f"{self.model.__name__} matching query does not exist"
+        with self.client.atomic() as client:
+            rows = client.query(
+                f"MATCH (n:Row:{_cypher_ident(self.meta.label)} {{_key: $key}}) "
+                "SET n = $props RETURN count(n) AS matched",
+                {"key": key, "props": props},
             )
-        self._refresh_foreign_keys(instance, remove_existing=True)
+            if not rows or int(rows[0]["matched"]) == 0:
+                raise self.model.DoesNotExist(
+                    f"{self.model.__name__} matching query does not exist"
+                )
+            self._refresh_foreign_keys(client, instance, key, remove_existing=True)
         return instance
 
-    def delete(
-        self,
-        instance_or_pk: models.Model | Any,
-        *,
-        _visited: set[tuple[str, str]] | None = None,
-    ) -> int:
+    def delete(self, instance_or_pk: models.Model | Any) -> int:
         """Delete a row and apply Django's declared on_delete behavior.
 
         Reverse foreign keys honor CASCADE, SET_NULL, PROTECT, RESTRICT, and
@@ -577,7 +577,10 @@ class GraphRepository:
             if isinstance(instance_or_pk, models.Model)
             else instance_or_pk
         )
-        visited = _visited if _visited is not None else set()
+        with self.client.atomic() as client:
+            return GraphRepository(self.model, client=client)._delete(pk, set())
+
+    def _delete(self, pk: Any, visited: set[tuple[str, str]]) -> int:
         visit_key = (self.meta.table, graph.encode_value(pk))
         if visit_key in visited:
             return 0
@@ -597,7 +600,7 @@ class GraphRepository:
                 continue
             if on_delete is models.CASCADE:
                 for child in children:
-                    total += related_repo.delete(child, _visited=visited)
+                    total += related_repo._delete(child.pk, visited)
             elif on_delete is models.SET_NULL:
                 for child in children:
                     related_repo.update(child, **{filter_name: None})
@@ -625,7 +628,7 @@ class GraphRepository:
             through_repo = GraphRepository(through_model, client=self.client)
             source_field = field.m2m_field_name()
             for through_row in through_repo.filter(**{source_field: pk}):
-                total += through_repo.delete(through_row, _visited=visited)
+                total += through_repo._delete(through_row.pk, visited)
 
         key = graph.row_key(self.meta.table, [graph.encode_value(pk)])
         rows = self.client.query(

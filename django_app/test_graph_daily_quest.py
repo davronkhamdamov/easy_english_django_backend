@@ -1,7 +1,9 @@
 import calendar
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta, timezone as dt_timezone
+from threading import Barrier
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -15,6 +17,7 @@ from django_app.features.assessment.models import (
     MockExamResultModel,
     MockExamSectionModel,
 )
+from django_app.features.daily_quest import store
 from django_app.features.daily_quest.models import (
     DailyQuestRecord,
     DailyQuestSchedule,
@@ -133,6 +136,34 @@ class GraphDailyQuestTests(APITestCase):
         return GraphRepository(DailyQuestSchedule).create(date=target_date, **fields)
 
     # -- service tests ---------------------------------------------------
+
+    def test_concurrent_quest_creation_returns_one_record(self):
+        start = Barrier(6)
+
+        def get_quest(index):
+            start.wait(timeout=10)
+            return store.get_or_create_quest(self.user, self.day_even, {'title': f'Quest {index}'})
+
+        with ThreadPoolExecutor(max_workers=start.parties) as executor:
+            results = list(executor.map(get_quest, range(start.parties)))
+
+        repository = GraphRepository(DailyQuestRecord)
+        quest = repository.get(user_id=self.user_id, date=self.day_even)
+        self.assertEqual(sum(created for _, created in results), 1)
+        self.assertEqual({item.pk for item, _ in results}, {quest.pk})
+        self.assertEqual({item.title for item, _ in results}, {quest.title})
+
+    def test_quest_creation_reuses_preexisting_record(self):
+        existing = GraphRepository(DailyQuestRecord).create(
+            user_id=self.user_id, date=self.day_even, title='Existing quest', is_completed=True,
+        )
+
+        quest, created = store.get_or_create_quest(self.user, self.day_even, {'title': 'New quest'})
+
+        self.assertFalse(created)
+        self.assertEqual(quest.pk, existing.pk)
+        self.assertEqual(quest.title, 'Existing quest')
+        self.assertTrue(quest.is_completed)
 
     def test_service_alternation_completion_and_streak_use_graph(self):
         even = DailyQuestService.get_or_create_daily_quest(self.user, target_date=self.day_even)

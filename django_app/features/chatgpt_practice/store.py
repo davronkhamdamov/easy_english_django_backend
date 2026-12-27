@@ -6,8 +6,6 @@ feature never issues SQL for practice sessions, learning states, OAuth grants,
 or the related vocabulary/grammar content it validates.
 """
 
-from contextlib import contextmanager
-
 from django.db import transaction
 from django.db.models.functions import Lower
 
@@ -31,39 +29,6 @@ USER_TABLE = 'django_app_user'
 
 def using_graph() -> bool:
     return graph_backend_enabled()
-
-
-# -- graph transaction support -------------------------------------------------
-
-class _TransactionExecutor:
-    """Adapter exposing the GraphClient.query interface over one transaction."""
-
-    def __init__(self, transaction_handle):
-        self._transaction = transaction_handle
-
-    def query(self, cypher, params=None):
-        result = self._transaction.run(cypher, dict(params or {}))
-        return [record.data() for record in result]
-
-
-@contextmanager
-def graph_transaction():
-    """Run several feature-local graph queries in one Neo4j transaction.
-
-    ``GraphClient`` only exposes single autocommit queries; report importing
-    needs the same all-or-nothing behavior as the ORM's ``transaction.atomic``
-    so a failed write never leaves learning state or mistakes behind.
-    """
-    client = get_graph_client()
-    driver = client._get_driver()
-    with driver.session(database=client.settings.database) as session:
-        transaction_handle = session.begin_transaction()
-        try:
-            yield _TransactionExecutor(transaction_handle)
-            transaction_handle.commit()
-        except BaseException:
-            transaction_handle.rollback()
-            raise
 
 
 # -- users ---------------------------------------------------------------------
@@ -275,7 +240,7 @@ def _import_report_graph(user, session_id, report):
     from django.utils import timezone
     from .serializers import item_key
 
-    with graph_transaction() as client:
+    with get_graph_client().atomic() as client:
         sessions = GraphRepository(ChatGPTPracticeSession, client=client)
         session = sessions.get(pk=session_id, user=user)
         if session.report is not None:

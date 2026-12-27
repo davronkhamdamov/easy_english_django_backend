@@ -16,6 +16,8 @@ import os
 import sys
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
@@ -152,6 +154,20 @@ class Neo4jSettings:
         )
 
 
+class GraphTransaction:
+    """Run repository queries inside an existing graph transaction."""
+
+    def __init__(self, transaction: Any) -> None:
+        self._transaction = transaction
+
+    def query(self, cypher: str, params: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
+        result = self._transaction.run(cypher, dict(params or {}))
+        return [record.data() for record in result]
+
+    def atomic(self) -> nullcontext[GraphTransaction]:
+        return nullcontext(self)
+
+
 class GraphClient:
     """Lazy Aura client. It opens no driver until a query is actually made."""
 
@@ -191,6 +207,14 @@ class GraphClient:
         with driver.session(database=self.settings.database) as session:
             result = session.run(cypher, dict(params or {}))
             return [record.data() for record in result]
+
+    @contextmanager
+    def atomic(self) -> Iterator[GraphTransaction]:
+        """Commit or roll back a group of writes together."""
+        driver = self._get_driver()
+        with driver.session(database=self.settings.database) as session:
+            with session.begin_transaction() as transaction:
+                yield GraphTransaction(transaction)
 
     def close(self) -> None:
         if self._driver is not None:

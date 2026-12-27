@@ -13,7 +13,7 @@ from datetime import datetime, time, timedelta
 
 from django.utils import timezone
 
-from django_app.shared.graph import encode_value, graph_backend_enabled
+from django_app.shared.graph import encode_value, get_graph_client, graph_backend_enabled, row_key
 from django_app.shared.graph_repository import GraphRepository
 
 from django_app.features.assessment.models import (
@@ -22,7 +22,7 @@ from django_app.features.assessment.models import (
     MockExamResultModel,
     MockExamSectionModel,
 )
-from django_app.features.identity.models import StudentProfile
+from django_app.features.identity.models import StudentProfile, User
 from django_app.features.practice.models import PracticeAttempt, PracticeContent
 from django_app.features.reading.models import ReadingLessonModel
 
@@ -98,18 +98,23 @@ def get_quest(user, target_date):
 
 def get_or_create_quest(user, target_date, defaults):
     if using_graph():
-        repository = GraphRepository(DailyQuestRecord)
-        quest = repository.first(user_id=_user_pk(user), date=target_date)
-        if quest is not None:
-            return quest, False
-        return (
-            repository.create(
-                user_id=_user_pk(user),
-                date=target_date,
-                **defaults,
-            ),
-            True,
-        )
+        user_id = _user_pk(user)
+        with get_graph_client().atomic() as client:
+            # Neo4j holds the user's write lock until this transaction ends.
+            rows = client.query(
+                "MATCH (u:Row:T_django_app_user {_key: $key}) "
+                "SET u._daily_quest_lock = true REMOVE u._daily_quest_lock "
+                "RETURN count(u) AS matched",
+                {'key': row_key(User._meta.db_table, [encode_value(user_id)])},
+            )
+            if not rows[0]['matched']:
+                raise User.DoesNotExist('Cannot assign a daily quest without a stored user')
+
+            repository = GraphRepository(DailyQuestRecord, client=client)
+            quest = repository.first(user_id=user_id, date=target_date)
+            if quest is not None:
+                return quest, False
+            return repository.create(user_id=user_id, date=target_date, **defaults), True
     return DailyQuestRecord.objects.get_or_create(
         user=user,
         date=target_date,

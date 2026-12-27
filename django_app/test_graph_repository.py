@@ -1,12 +1,15 @@
 import datetime as dt
 import os
 import uuid
+from contextlib import nullcontext
 from unittest import skipUnless
+from unittest.mock import patch
 
+from django.db import IntegrityError
 from django.test import SimpleTestCase
 
 from django_app.models import FeedbackSubmission, GrammarLessonCategoryModel, StudentProfile, User
-from django_app.shared.graph import GraphClient, row_key
+from django_app.shared.graph import GraphClient, GraphTransaction, row_key
 from django_app.shared.graph_repository import GraphQueryError, GraphRepository
 
 
@@ -18,6 +21,9 @@ class FakeGraphClient:
     def query(self, cypher, params=None):
         self.calls.append((cypher, dict(params or {})))
         return self.responses.pop(0) if self.responses else []
+
+    def atomic(self):
+        return nullcontext(self)
 
 
 class GraphRepositoryCompileTests(SimpleTestCase):
@@ -147,7 +153,7 @@ class GraphRepositoryCompileTests(SimpleTestCase):
 
 class GraphRepositoryWriteTests(SimpleTestCase):
     def test_create_applies_auto_timestamps_and_creates_foreign_key_edge(self):
-        client = FakeGraphClient()
+        client = FakeGraphClient([[], [{"linked": 1}]])
         repo = GraphRepository(FeedbackSubmission, client=client)
         user_id = uuid.uuid4()
         submission_id = uuid.uuid4()
@@ -187,7 +193,7 @@ class GraphRepositoryWriteTests(SimpleTestCase):
         client = FakeGraphClient([
             [{"matched": 1}],
             [],  # remove existing FK edges
-            [],  # recreate FK edges
+            [{"linked": 1}],
         ])
         repo = GraphRepository(FeedbackSubmission, client=client)
         user_id = uuid.uuid4()
@@ -230,7 +236,7 @@ class GraphRepositoryWriteTests(SimpleTestCase):
             [{"max_id": 41}],
             [{"value": 42}],
             [],
-            [],
+            [{"linked": 1}],
         ])
         repo = GraphRepository(StudentProfile, client=client)
         user_id = uuid.uuid4()
@@ -248,6 +254,55 @@ class GraphRepositoryWriteTests(SimpleTestCase):
 
 @skipUnless(os.getenv("TEST_NEO4J") == "1", "set TEST_NEO4J=1 and NEO4J_* to run against Aura")
 class GraphRepositoryAuraIntegrationTests(SimpleTestCase):
+    def test_failed_writes_roll_back_rows_and_relationships(self):
+        client = GraphClient()
+        if not client.enabled:
+            self.skipTest("NEO4J_URI is not configured")
+        self.addCleanup(client.close)
+
+        user_id = uuid.uuid4()
+        missing_user_id = uuid.uuid4()
+        submission_id = uuid.uuid4()
+        user_key = row_key("django_app_user", [str(user_id)])
+        submission_key = row_key("django_app_feedbacksubmission", [str(submission_id)])
+        self.addCleanup(
+            client.query,
+            "MATCH (n:Row) WHERE n._key IN $keys DETACH DELETE n",
+            {"keys": [user_key, submission_key]},
+        )
+        repo = GraphRepository(FeedbackSubmission, client=client)
+        fields = {
+            "id": submission_id, "title": "Original", "message": "Feedback",
+            "gateway_user_id": str(user_id), "request_id": uuid.uuid4(), "category": "content",
+        }
+
+        with self.assertRaises(IntegrityError):
+            repo.create(user_id=missing_user_id, **fields)
+        self.assertFalse(repo.exists(pk=submission_id))
+
+        GraphRepository(User, client=client).create(
+            id=user_id, email=f"{user_id}@example.invalid", username=f"neo4j-it-{user_id}",
+        )
+        submission = repo.create(user_id=user_id, **fields)
+        with self.assertRaises(IntegrityError):
+            repo.update(submission, user_id=missing_user_id, title="Changed")
+
+        stored = repo.get(pk=submission_id, user__id=user_id)
+        self.assertEqual(stored.title, "Original")
+        self.assertEqual(stored.user_id, user_id)
+
+        query = GraphTransaction.query
+
+        def fail_user_delete(transaction, cypher, params=None):
+            if "DETACH DELETE" in cypher and params["key"] == user_key:
+                raise RuntimeError("injected delete failure")
+            return query(transaction, cypher, params)
+
+        with patch.object(GraphTransaction, "query", new=fail_user_delete):
+            with self.assertRaisesRegex(RuntimeError, "injected delete failure"):
+                GraphRepository(User, client=client).delete(user_id)
+        self.assertTrue(repo.exists(pk=submission_id, user__id=user_id))
+
     def test_repository_round_trip_against_aura(self):
         client = GraphClient()
         if not client.enabled:
